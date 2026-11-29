@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ru</string>
+	<key>CFBundleExecutable</key>
+	<string>voice-questions-prototype</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.vinitu.voicequestions.prototype</string>
+	<key>CFBundleName</key>
+	<string>Voice Questions Prototype</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.3.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Замер прототипа: доступ к микрофону, чтобы записать тестовый ответ.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Замер прототипа: локальное распознавание тестового ответа.</string>
+</dict>
+</plist>

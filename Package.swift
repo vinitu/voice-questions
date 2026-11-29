@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "voice-questions", targets: ["VoiceQuestionsCLI"]),
         .executable(name: "VoiceQuestions", targets: ["VoiceQuestionsApp"]),
+        .executable(name: "voice-questions-prototype", targets: ["VoiceQuestionsPrototype"]),
         .library(name: "VoiceQuestionsCore", targets: ["VoiceQuestionsCore"]),
     ],
     targets: [
@@ -19,6 +20,7 @@ let package = Package(
             name: "VoiceQuestionsApp",
             dependencies: ["VoiceQuestionsCore"]
         ),
+        .executableTarget(name: "VoiceQuestionsPrototype"),
         .executableTarget(
             name: "VoiceQuestionsTestRunner",
             dependencies: ["VoiceQuestionsCore"],

@@ -33,6 +33,15 @@ app: build
 run: app
 	open "$(APP_BUNDLE)"
 
+PROTO_APP_BUNDLE := dist/Prototype.app
+
+proto-app: build
+	plutil -lint Resources/Prototype-Info.plist
+	mkdir -p "$(PROTO_APP_BUNDLE)/Contents/MacOS"
+	cp "$$($(SWIFT_ENV) $(SWIFT) build --show-bin-path)/voice-questions-prototype" "$(PROTO_APP_BUNDLE)/Contents/MacOS/"
+	cp Resources/Prototype-Info.plist "$(PROTO_APP_BUNDLE)/Contents/Info.plist"
+	codesign --force --sign - "$(PROTO_APP_BUNDLE)"
+
 test: build
 	@set -eu; \
 		cli="$$($(SWIFT) build --show-bin-path)/voice-questions"; \
