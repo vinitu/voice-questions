@@ -49,6 +49,11 @@ final class SessionViewModel: ObservableObject {
     @Published var errorMessage: String?
     /// Speech capture for this session; created in prepare before first use.
     @Published var speech: SpeechCaptureController?
+    /// Window keyboard routing (arrows navigate, held Space records).
+    let keyboard = KeyboardRouter()
+    /// A submit was requested from the question list; the view shows the
+    /// partial-confirm dialog before the result goes to the agent.
+    @Published var pendingSubmitFromList = false
     /// Latest local audio file name per question (inside session/audio).
     @Published var audioFileNames: [String: String] = [:]
 
@@ -106,6 +111,18 @@ final class SessionViewModel: ObservableObject {
             }
 
             speech = controller
+
+            keyboard.onArrow = { [weak self] direction in
+                self?.navigate(direction)
+            }
+            keyboard.onSpaceDown = { [weak self] in
+                self?.beginHoldRecording()
+            }
+            keyboard.onSpaceUp = { [weak self] in
+                self?.stopVoiceRecording()
+            }
+            keyboard.install()
+
             phase = .interviewing
         } catch let error as SessionError {
             phase = .failed(String(describing: error))
@@ -200,6 +217,43 @@ final class SessionViewModel: ObservableObject {
         let url = store.sessionDirectory(sessionID)
             .appendingPathComponent("audio").appendingPathComponent(fileName)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Arrow navigation: plain arrows move between questions; ⌘-versions work
+    /// even while the editor is focused.
+    func navigate(_ direction: KeyboardRouter.Direction) {
+        guard phase == .interviewing else { return }
+        switch direction {
+        case .up: movePrevious()
+        case .down: moveNext()
+        }
+        showReview = false
+    }
+
+    /// Space held down: start recording on the active question. The editor is
+    /// unfocused during a hold (Space typed spaces otherwise), so resign first.
+    func beginHoldRecording() {
+        guard canRecordNow else { return }
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        if let question = currentQuestion {
+            speech?.startRecording(questionID: question.id)
+        }
+    }
+
+    var canRecordNow: Bool {
+        phase == .interviewing && (speech?.canRecord ?? false)
+    }
+
+    /// The last item of the question list: send the batch to the agent. Fully
+    /// answered or skipped sessions submit right away; a partial batch asks for
+    /// confirmation first.
+    func requestSubmitFromList() {
+        guard phase == .interviewing else { return }
+        if outstandingCount == 0 {
+            submit()
+        } else {
+            pendingSubmitFromList = true
+        }
     }
 
     func playRecording(questionID: String) {

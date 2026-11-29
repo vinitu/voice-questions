@@ -116,6 +116,33 @@ public struct SessionStore: Sendable, Equatable {
         FileManager.default.fileExists(atPath: recordURL(id).path)
     }
 
+    /// Row for the launcher picker: persistent state plus a draft glance.
+    public struct SessionSummary: Equatable, Sendable {
+        public let id: UUID
+        public let state: SessionState
+        public let resultStatus: ResultStatus?
+        public let answered: Int
+        public let skipped: Int
+        public let drafts: Int
+        public let updatedAtUnix: Double
+    }
+
+    public func listSummaries() throws -> [SessionSummary] {
+        var rows: [SessionSummary] = []
+        for id in try existingSessionIDs() {
+            guard let record = try? loadRecord(id) else { continue }
+            let draft = try? loadDraft(id)
+            let entries: [String: DraftEntry] = draft?.entries ?? [:]
+            rows.append(SessionSummary(
+                id: id, state: record.state, resultStatus: record.resultStatus,
+                answered: entries.values.filter { $0.state == .answered }.count,
+                skipped: entries.values.filter { $0.state == .skipped }.count,
+                drafts: entries.values.filter { $0.state == .draft }.count,
+                updatedAtUnix: record.updatedAtUnix))
+        }
+        return rows.sorted { $0.updatedAtUnix > $1.updatedAtUnix }
+    }
+
     public func existingSessionIDs() throws -> [UUID] {
         let contents = try FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: [.isDirectoryKey])

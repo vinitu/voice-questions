@@ -27,6 +27,10 @@ struct InterviewView: View {
                 "Ошибка сессии", systemImage: "exclamationmark.triangle", description: Text(message))
         case .interviewing:
             InterviewContentView(model: model)
+                .onAppear {
+                    // A CLI-launched window must take focus without a click.
+                    NSApp.activate(ignoringOtherApps: true)
+                }
         }
     }
 }
@@ -156,7 +160,14 @@ private struct QuestionEditorView: View {
     private var questionList: some View {
         List(selection: Binding(
             get: { model.activeIndex },
-            set: { model.activeIndex = $0; model.showReview = false })) {
+            set: { newValue in
+                if newValue == -1 {
+                    model.requestSubmitFromList()
+                } else {
+                    model.activeIndex = newValue
+                    model.showReview = false
+                }
+            })) {
             ForEach(Array(model.questions.enumerated()), id: \.element.id) { index, question in
                 HStack(spacing: 8) {
                     Image(systemName: (model.progress[question.id] ?? .unanswered).symbol)
@@ -168,8 +179,29 @@ private struct QuestionEditorView: View {
                 }
                 .tag(index)
             }
+            // The tail of the list: hand the batch back to the agent.
+            HStack(spacing: 8) {
+                Image(systemName: "tray.and.arrow.up")
+                    .foregroundStyle(Color.green)
+                Text("Отправить всё агенту")
+                    .font(.callout.weight(.semibold))
+                Spacer()
+            }
+            .tag(-1)
         }
         .listStyle(.sidebar)
+        .confirmationDialog(
+            "Отправить частично?",
+            isPresented: Binding(
+                get: { model.pendingSubmitFromList },
+                set: { model.pendingSubmitFromList = $0 })) {
+            Button("Отправить \(model.outstandingCount) вопрос(ов) как unanswered") {
+                model.submit()
+            }
+            Button("Вернуться к ответам", role: .cancel) {}
+        } message: {
+            Text("Статус результата будет partial.")
+        }
     }
 
     private var editor: some View {
@@ -224,11 +256,12 @@ private struct QuestionEditorView: View {
                     }
 
                     HStack(spacing: 10) {
-                        Button("← Предыдущий") { model.movePrevious() }
+                        Button("↑ Предыдущий") { model.navigate(.up) }
                             .disabled(model.activeIndex == 0)
-                        Button("Следующий →") { model.moveNext() }
+                            .keyboardShortcut(.upArrow, modifiers: .command)
+                        Button("↓ Следующий") { model.navigate(.down) }
                             .disabled(model.activeIndex >= model.questions.count - 1)
-                            .keyboardShortcut(.rightArrow, modifiers: .command)
+                            .keyboardShortcut(.downArrow, modifiers: .command)
                     }
                     .padding(.top, 4)
                 }
@@ -293,7 +326,14 @@ private struct QuestionEditorView: View {
     private func statusLabel(phase: SpeechPhase) -> some View {
         switch phase {
         case .idle:
-            Text("Голосом или текстом.").font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Image(systemName: "space")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(Capsule().strokeBorder(Color.secondary.opacity(0.4)))
+                Text("удерживай — запись · ↑↓ — вопросы")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         case .recording(let elapsed):
             Text("Запись… \(elapsed) c").font(.callout)
                 .foregroundStyle(.red).monospacedDigit()

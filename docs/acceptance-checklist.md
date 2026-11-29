@@ -12,14 +12,19 @@ The terminal prints `Session <uuid> created …` — keep the window (and that u
 
 ## Phase 1 — typed flow (questions 1–10)
 
-1. The app opens with the question list on the left and question 1 on the right.
+1. `make acceptance` — **the window takes focus on its own**; no click needed.
 2. Type a short answer into the editor; the list badge turns to «Черновик».
-3. `Принять и далее` (`⌘↩`) — badge turns green («Отвечено»), the app moves to question 2.
-4. For one of the questions press `Пропустить` (`⌘⇧→`) — badge «Пропущен».
-5. Try the question list on the left: click question 5, edit, return — drafts must survive
-   navigation.
-6. `← Предыдущий` to an answered question, press `Переписать`, edit, `Принять и далее` again —
-   accepted state returns.
+3. `Принять и далее` (`⌘↩`) — badge turns green («Отвечено»), the app moves on.
+4. `↓`/`↑` (or `⌘↓`/`⌘↑` even inside the editor) move between questions; the sidebar list has
+   the same behavior when focused.
+5. For one of the questions press `Пропустить` (`⌘⇧→`) — badge «Пропущен».
+6. Click an answered question, press `Переписать`, edit, accept again — green state returns.
+7. On a later question **hold SPACE** — recording starts on that question (the caret is not in
+   the editor); speak; release — «Стоп» behavior (stop → transcribe → draft). Space inside the
+   editor keeps typing spaces.
+8. The sidebar's last row, «Отправить всё агенту», opens the partial-confirm dialog (or submits
+   right away when nothing is outstanding) — use it at the very end of phase 4 instead of «Обзор
+   и отправка».
 
 ## Phase 2 — voice flow (questions 11–20)
 
@@ -46,8 +51,8 @@ The terminal prints `Session <uuid> created …` — keep the window (and that u
 ## Phase 4 — review and submit (questions 21–30)
 
 16. Answer the tail by typing (fast).
-17. `Обзор и отправка` (`⌘↩`): the review lists all 30 questions with states. The summary shows
-    counts; unanswered tail items warn about a partial submit.
+17. `Обзор и отправка` (`⌘↩`) — or the list's last row «Отправить всё агенту»: the review lists
+    all 30 questions with states; the summary shows counts and warns about a partial submit.
 18. `Отправить результат` — confirm partial. The window closes on its own; the CLI in the
     terminal exits 0 and prints `Session … partial: answered N, skipped M, unanswered K`.
 19. Open `~/Desktop/voice-questions-acceptance.json`: `schema_version`, matching `session_id`,

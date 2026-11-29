@@ -52,7 +52,9 @@ The interview supports voice answers alongside typing. The header toolbar hosts 
 
 The primary engine is `SpeechAnalyzer` + `DictationTranscriber` (`longDictation`, `ru-RU`, on-device); Russian dictation assets must be enabled once per Mac (Системные настройки → Клавиатура → Диктовка). When the dictation pipeline yields nothing, the recorded file is transcribed through `SFSpeechRecognizer` with `requiresOnDeviceRecognition` as the documented fallback. Measurements are recorded in [docs/prototype-evidence.md](docs/prototype-evidence.md).
 
-Every capture is bound to its question; a late or repeated result never replaces an accepted answer until it is reopened. Failed or silent captures keep accepted answers and offer typing, re-recording or skipping. Audio for playback is kept per question in the session directory and is removed on submit or discard. Draft text is cleaned from dictation-command markup before review and export.
+Keyboard: `↑`/`↓` move between questions (in the editor `⌘↑`/`⌘↓`), holding **Space** starts a recording on the active question and releasing it stops and transcribes (Space inside the editor keeps typing spaces). The window takes focus on launch. The sidebar's last row, «Отправить всё агенту», submits the batch to the agent (a partial batch asks for confirmation first); the dedicated review screen remains available.
+
+Every capture is bound to its question; a late or repeated result never replaces an accepted answer until it is reopened. Failed or silent captures keep accepted answers and offer typing, re-recording or skipping. Audio for playback is kept per question in the session directory and is removed on submit or discard. Draft text is cleaned from dictation-command markup before review and export. A window opened without `--session` lists persistent sessions, so a draft resumes straight from the GUI.
 
 ## Review
 
