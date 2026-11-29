@@ -158,11 +158,12 @@ final class SessionViewModel: ObservableObject {
         activeIndex = index
     }
 
-    /// The list-tail row: submit the batch to the agent.
+    /// The list-tail row: submit the batch to the agent right away. Unanswered
+    /// questions export as `unanswered` (status `partial`).
     func requestSubmit() {
         guard phase == .interviewing else { return }
         acceptCurrentIfText()
-        handleSpace()
+        commitAll()
     }
 
     // MARK: view helpers
@@ -363,7 +364,6 @@ final class SessionViewModel: ObservableObject {
 
     func commitAll() {
         guard let sessionID, !committing else { return }
-        guard allAccepted else { return }
         committing = true
         stage = .sending
         do {
