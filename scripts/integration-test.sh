@@ -9,6 +9,7 @@ CLI="$1"
 
 BG_PID=""
 WORK="$(mktemp -d -t vq-integration.XXXXXX)"
+export WORK
 trap '[ -z "$BG_PID" ] || { kill "$BG_PID" 2>/dev/null || true; }; rm -rf "$WORK"' EXIT
 STORE="$WORK/store"
 OUT="$WORK"

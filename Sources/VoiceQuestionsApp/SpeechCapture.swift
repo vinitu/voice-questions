@@ -4,6 +4,28 @@ import Speech
 import SwiftUI
 import VoiceQuestionsCore
 
+/// Throwaway field-debug log for the speech chain (step-3 tuning); writes to
+/// /tmp so nothing user-related is stored in the checkout.
+let speechDebugLog = SpeechDebugLog()
+
+final class SpeechDebugLog: @unchecked Sendable {
+    private let lock = NSLock()
+    func line(_ text: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let stamped = "[\(Date().formatted(.dateTime.hour().minute().second()))] \(text)\n"
+        let url = URL(fileURLWithPath: "/tmp/vq-speech-debug.log")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        if let handle = FileHandle(forWritingAtPath: url.path) {
+            handle.seekToEndOfFile()
+            handle.write(Data(stamped.utf8))
+            handle.closeFile()
+        }
+    }
+}
+
 // Speech capture for the interview: device selection, input meter, elapsed
 // time, per-question local audio for playback, and transcription through
 // DictationTranscriber (primary) with an SFSpeechRecognizer on-device fallback
@@ -170,6 +192,7 @@ final class DictationPipeline: @unchecked Sendable {
             of: AnalyzerInput.self, bufferingPolicy: .unbounded)
         inputSource = source
         try await analyzer.start(inputSequence: stream)
+        speechDebugLog.line("pipeline ready, format \(best.description)")
         let module = self.module
         let volatileBox = self.volatileBox
         resultsTask = Task { () -> ResultSummary in
@@ -203,13 +226,16 @@ final class DictationPipeline: @unchecked Sendable {
         do {
             try await analyzer.finalizeAndFinishThroughEndOfInput()
         } catch {
+            speechDebugLog.line("finalize failed: \(error)")
             return ResultSummary()
         }
         guard let resultsTask else { return ResultSummary() }
-        return await withTimeoutOrDefault(
+        let summary = await withTimeoutOrDefault(
             seconds: timeoutSeconds, default: ResultSummary()) {
             (try? await resultsTask.value) ?? ResultSummary()
         }
+        speechDebugLog.line("dictation finish: finals=\(summary.finalCount) len=\(summary.text.count) \(summary.text.isEmpty ? "" : "text: \(summary.text.prefix(60))")")
+        return summary
     }
 }
 
@@ -227,27 +253,40 @@ final class VolatileBox: @unchecked Sendable {
 /// fallback when the dictation pipeline yields nothing.
 private enum FileFallback {
     static func transcribe(fileURL: URL, timeoutSeconds: Double = 60) async -> String? {
+        speechDebugLog.line("fallback file: \(fileURL.lastPathComponent)")
+        // No requestAuthorization here on purpose: on-device recognition does
+        // not need it (the prototype measured 10/10 without it), and the TCC
+        // prompt path aborts the process when the launcher was a terminal.
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")),
               recognizer.isAvailable
-        else { return nil }
+        else {
+            speechDebugLog.line("fallback: recognizer unavailable")
+            return nil
+        }
         let request = SFSpeechURLRecognitionRequest(url: fileURL)
         request.shouldReportPartialResults = false
         request.requiresOnDeviceRecognition = true
 
-        return await withTimeoutOrDefault(
+        let outcome = await withTimeoutOrDefault(
             seconds: timeoutSeconds, default: nil
         ) { @MainActor in
             await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
-                _ = recognizer.recognitionTask(with: request) { result, _ in
+                _ = recognizer.recognitionTask(with: request) { result, error in
                     if let result, result.isFinal {
-                        continuation.resume(returning:
-                            result.bestTranscription.formattedString)
+                        let text = result.bestTranscription.formattedString
+                        speechDebugLog.line("fallback final: \(text.prefix(80))")
+                        continuation.resume(returning: text)
+                    } else if let error {
+                        speechDebugLog.line("fallback error: \(error) domain=\(String(describing: (error as NSError?)?.domain))")
+                        continuation.resume(returning: nil)
                     } else if result == nil {
+                        speechDebugLog.line("fallback nil result, no error")
                         continuation.resume(returning: nil)
                     }
                 }
             }
         }
+        return outcome as String?? ?? nil
     }
 }
 
@@ -332,17 +371,25 @@ final class RecordingRun: @unchecked Sendable {
     /// the file fallback, or an empty string when nothing was recognized.
     func finish() async -> (text: String, engine: String) {
         capture.stop()
+        speechDebugLog.line("run finish for \(token.questionID)")
         var text = ""
         var engine = "DictationTranscriber"
         if let pipeline {
             let summary = await pipeline.finish(timeoutSeconds: 15)
             text = summary.text
+        } else {
+            speechDebugLog.line("pipeline was nil at finish")
         }
         if TranscriptCleaner.clean(text).isEmpty, FileManager.default.fileExists(atPath: audioURL.path) {
             if let fallback = await FileFallback.transcribe(fileURL: audioURL) {
                 text = fallback
                 engine = "SFSpeechRecognizer"
+            } else {
+                speechDebugLog.line("fallback returned nothing")
             }
+        }
+        if text.isEmpty {
+            speechDebugLog.line("finish produced NO text for \(token.questionID)")
         }
         return (text, engine)
     }

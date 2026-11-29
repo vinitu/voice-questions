@@ -117,7 +117,7 @@ private struct InterviewContentView: View {
                 }
             }
             Button(model.showReview ? "Вернуться к ответам" : "Обзор и отправка") {
-                withAnimation { model.showReview.toggle() }
+                model.showReview ? model.showReview = false : model.openReview()
             }
             .keyboardShortcut(.return, modifiers: [.command])
             .buttonStyle(.borderedProminent)
@@ -169,17 +169,18 @@ private struct QuestionEditorView: View {
                 }
             })) {
             ForEach(Array(model.questions.enumerated()), id: \.element.id) { index, question in
+                let progress = model.progress[question.id] ?? .unanswered
                 let isRecording = model.speech?.recordingQuestionID == question.id
                 HStack(spacing: 8) {
                     if isRecording {
                         Image(systemName: "mic.fill")
                             .foregroundStyle(Color.red)
-                            .symbolRenderingMode(.hierarchical)
                     } else {
-                        Image(systemName: (model.progress[question.id] ?? .unanswered).symbol)
-                            .foregroundStyle(
-                                (model.progress[question.id] ?? .unanswered) == .answered
-                                    ? Color.green : Color.secondary)
+                        let color: Color = progress == .answered ? Color.green
+                            : progress == .skipped ? Color.red
+                            : Color.secondary
+                        Image(systemName: progress.symbol)
+                            .foregroundStyle(color)
                     }
                     Text(question.prompt)
                         .lineLimit(2)
@@ -243,34 +244,26 @@ private struct QuestionEditorView: View {
                         get: { model.texts[question.id] ?? "" },
                         set: { model.editDraft($0) }))
                     .frame(minHeight: 120, maxHeight: 200)
+                    .padding(6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1))
+                    .overlay(alignment: .topLeading) {
+                        if (model.texts[question.id] ?? "").isEmpty {
+                            Text("Распознанный или набранный ответ появится здесь")
+                                .font(.callout)
+                                .foregroundStyle(Color.secondary.opacity(0.6))
+                                .padding(10)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .focused($editorFocused)
                     .disabled(progress == .answered || progress == .skipped)
 
-                    HStack(spacing: 10) {
-                        if progress == .answered || progress == .skipped {
-                            Button("Переписать") { model.reopenCurrent() }
-                        }
-                        Button("Пропустить") { model.skipCurrent() }
-                            .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
-                        Button(progress == .answered ? "Ответ принят" : "Принять и далее") {
-                            model.acceptCurrent()
-                        }
-                        .keyboardShortcut(.return, modifiers: [.command])
-                        .buttonStyle(.borderedProminent)
-                        .disabled(
-                            (model.texts[question.id] ?? "")
-                                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
 
-                    HStack(spacing: 10) {
-                        Button("↑ Предыдущий") { model.navigate(.up) }
-                            .disabled(model.activeIndex == 0)
-                            .keyboardShortcut(.upArrow, modifiers: .command)
-                        Button("↓ Следующий") { model.navigate(.down) }
-                            .disabled(model.activeIndex >= model.questions.count - 1)
-                            .keyboardShortcut(.downArrow, modifiers: .command)
-                    }
-                    .padding(.top, 4)
                 }
             }
             .padding()
@@ -331,7 +324,7 @@ private struct QuestionEditorView: View {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 5).padding(.vertical, 2)
                     .background(Capsule().strokeBorder(Color.secondary.opacity(0.4)))
-                Text("удерживай — запись · ↑↓ — вопросы")
+                Text("пробел — старт/стоп · esc — пропустить · ↑↓ — сохранить и перейти")
                     .font(.callout).foregroundStyle(.secondary)
             }
         case .recording(let elapsed):
@@ -363,6 +356,8 @@ private struct QuestionEditorView: View {
                 if progress == .answered { model.reopenCurrent() }
                 model.prepareVoiceRecording(questionID: question.id)
             }
+            Button("Переписать текст") { model.reopenCurrent() }
+                .disabled(progress != .answered && progress != .skipped)
             Divider()
             Button("Пропустить вопрос") { model.skipCurrent() }
         } label: {
@@ -373,8 +368,11 @@ private struct QuestionEditorView: View {
     }
 
     private func stateBadge(_ progress: QuestionProgress) -> some View {
-        Label(progress.label, systemImage: progress.symbol)
-            .foregroundStyle(progress == .answered ? Color.green : Color.secondary)
+        let color: Color = progress == .answered ? Color.green
+            : progress == .skipped ? Color.red
+            : Color.secondary
+        return Label(progress.label, systemImage: progress.symbol)
+            .foregroundStyle(color)
             .font(.callout.weight(.medium))
             .padding(.vertical, 2)
     }

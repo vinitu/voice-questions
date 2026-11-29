@@ -5,21 +5,28 @@ import Foundation
 /// - Arrow keys move between questions while the text editor is not focused
 ///   (inside the editor they keep moving the caret). ⌘↑/⌘↓ navigate even from
 ///   inside the editor.
-/// - Holding Space starts a recording; releasing it stops and transcribes.
-///   With the editor focused, Space keeps typing spaces.
+/// - A single Space press toggles the microphone on the active question; with
+///   the editor focused, Space keeps typing spaces.
+/// - Escape marks the active question as skipped and moves on.
 @MainActor
 final class KeyboardRouter {
     private var monitor: Any?
-    private var spaceHeld = false
 
     var onArrow: ((_ direction: Direction) -> Void)?
-    var onSpaceDown: (() -> Void)?
-    var onSpaceUp: (() -> Void)?
+    var onSpace: (() -> Void)?
+    var onEscape: (() -> Void)?
 
     enum Direction { case up, down }
 
     func install() {
         guard monitor == nil else { return }
+        let info = Bundle.main.infoDictionary
+        speechDebugLog.line("""
+        window router installed; bundlePath=\(Bundle.main.bundlePath) \
+        id=\(Bundle.main.bundleIdentifier ?? "nil") \
+        micKey=\(info?["NSMicrophoneUsageDescription"] != nil) \
+        speechKey=\(info?["NSSpeechRecognitionUsageDescription"] != nil)
+        """)
         monitor = NSEvent.addLocalMonitorForEvents(
             matching: [.keyDown, .keyUp]) { [weak self] event in
             self?.route(event) ?? event
@@ -40,19 +47,19 @@ final class KeyboardRouter {
 
         if event.keyCode == 49 { // space
             guard event.type != .keyDown || !event.isARepeat else { return nil }
-            if event.type == .keyDown {
-                if inText { return event } // typing spaces stays typing
-                spaceHeld = true
-                onSpaceDown?()
-                return nil // the press never lands in the UI
+            if event.type == .keyUp {
+                // A typing space returns its keyUp as usual; a toggle space
+                // never lets keyUp through (it would land in a focused view).
+                return inText ? event : nil
             }
-            // keyUp
-            if spaceHeld {
-                spaceHeld = false
-                onSpaceUp?()
-                return nil
-            }
-            return event
+            if inText { return event } // typing spaces stays typing
+            onSpace?()
+            return nil
+        }
+
+        if event.type == .keyDown, event.keyCode == 53 { // escape
+            onEscape?()
+            return nil
         }
 
         guard event.type == .keyDown else { return event }
@@ -60,7 +67,6 @@ final class KeyboardRouter {
             .intersection(.deviceIndependentFlagsMask)
             .subtracting(.numericPad)
         let hasCommand = modifiers.contains(.command)
-        let onlyPlain = modifiers.subtracting(.function).isEmpty
 
         if event.keyCode == 125, !inText || hasCommand { // ↓
             onArrow?(.down)
@@ -70,7 +76,6 @@ final class KeyboardRouter {
             onArrow?(.up)
             return nil
         }
-        if !onlyPlain, !hasCommand { return event }
         return event
     }
 }

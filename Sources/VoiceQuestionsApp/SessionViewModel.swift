@@ -12,10 +12,21 @@ enum QuestionProgress: String, Codable, Equatable, Sendable {
 
     var symbol: String {
         switch self {
-        case .unanswered: return "circle.dashed"
+        case .unanswered: return "circle"
         case .draft: return "circle.dotted"
         case .answered: return "checkmark.circle.fill"
-        case .skipped: return "minus.circle"
+        case .skipped: return "checkmark.circle.fill"
+        }
+    }
+
+    /// The tint at the usage sites: gray for unanswered, green for accepted,
+    /// red for skipped.
+    var tintRole: String {
+        switch self {
+        case .unanswered: return "secondary"
+        case .draft: return "secondary"
+        case .answered: return "green"
+        case .skipped: return "red"
         }
     }
 
@@ -115,11 +126,11 @@ final class SessionViewModel: ObservableObject {
             keyboard.onArrow = { [weak self] direction in
                 self?.navigate(direction)
             }
-            keyboard.onSpaceDown = { [weak self] in
-                self?.beginHoldRecording()
+            keyboard.onSpace = { [weak self] in
+                self?.toggleVoiceRecording()
             }
-            keyboard.onSpaceUp = { [weak self] in
-                self?.stopVoiceRecording()
+            keyboard.onEscape = { [weak self] in
+                self?.escapeToNextQuestion()
             }
             keyboard.install()
 
@@ -203,6 +214,7 @@ final class SessionViewModel: ObservableObject {
     /// by a new recording until the user reopens it.
     private func applyTranscript(questionID: String, rawText: String, engine: String) {
         let cleaned = TranscriptCleaner.clean(rawText)
+        speechDebugLog.line("applyTranscript \(questionID) engine=\(engine) len=\(cleaned.count)")
         guard let currentProgress = self.progress[questionID],
               currentProgress == .unanswered || currentProgress == .draft else { return }
         texts[questionID] = cleaned
@@ -220,9 +232,11 @@ final class SessionViewModel: ObservableObject {
     }
 
     /// Arrow navigation: plain arrows move between questions; ⌘-versions work
-    /// even while the editor is focused.
+    /// even while the editor is focused. Leaving a question with non-empty
+    /// text accepts it automatically (there is no separate accept button).
     func navigate(_ direction: KeyboardRouter.Direction) {
         guard phase == .interviewing else { return }
+        acceptCurrentIfText()
         switch direction {
         case .up: movePrevious()
         case .down: moveNext()
@@ -230,14 +244,40 @@ final class SessionViewModel: ObservableObject {
         showReview = false
     }
 
-    /// Space held down: start recording on the active question. The editor is
-    /// unfocused during a hold (Space typed spaces otherwise), so resign first.
-    func beginHoldRecording() {
-        guard canRecordNow else { return }
-        NSApp.keyWindow?.makeFirstResponder(nil)
-        if let question = currentQuestion {
-            speech?.startRecording(questionID: question.id)
+    /// Accepts the current question when its text is non-empty and it is not
+    /// accepted or skipped yet.
+    func acceptCurrentIfText() {
+        guard let question = currentQuestion,
+              let currentProgress = progress[question.id],
+              currentProgress == .draft || currentProgress == .unanswered,
+              let text = texts[question.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else { return }
+        progress[question.id] = .answered
+        autosave()
+    }
+
+    /// One Space press toggles the microphone on the active question.
+    func toggleVoiceRecording() {
+        guard phase == .interviewing, let speech else { return }
+        if case .recording = speech.phase {
+            stopVoiceRecording()
+            return
         }
+        guard speech.canRecord, let question = currentQuestion else { return }
+        speech.startRecording(questionID: question.id)
+    }
+
+    /// Escape: drop the running capture, mark the active question skipped and
+    /// move on.
+    func escapeToNextQuestion() {
+        guard phase == .interviewing else { return }
+        if let speech, phase == .interviewing {
+            if case .recording = speech.phase {
+                speech.cancelRecording()
+            }
+        }
+        skipCurrent()
     }
 
     var canRecordNow: Bool {
@@ -249,11 +289,21 @@ final class SessionViewModel: ObservableObject {
     /// confirmation first.
     func requestSubmitFromList() {
         guard phase == .interviewing else { return }
+        acceptCurrentIfText()
         if outstandingCount == 0 {
             submit()
         } else {
             pendingSubmitFromList = true
         }
+    }
+
+    /// The «Обзор и отправка» button: accept the current draft first, then
+    /// show the review.
+    func openReview() {
+        guard phase == .interviewing else { return }
+        acceptCurrentIfText()
+        withAnimation { showReview = true }
+        stopPlayback()
     }
 
     func playRecording(questionID: String) {

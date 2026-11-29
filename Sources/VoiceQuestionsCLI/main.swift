@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import VoiceQuestionsCore
@@ -248,7 +249,7 @@ func locateAppBundle() -> URL? {
     return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
 }
 
-func launchApp(for sessionID: UUID) throws {
+func launchApp(for sessionID: UUID) async throws {
     guard let bundle = locateAppBundle() else {
         throw SessionError.appNotInstalled(
             "no Voice Questions.app in dist/, /Applications or $VOICE_QUESTIONS_APP_BUNDLE")
@@ -258,6 +259,34 @@ func launchApp(for sessionID: UUID) throws {
         throw SessionError.appNotInstalled(bundle.path)
     }
 
+    // LaunchServices first: TCC sees a properly registered app and shows
+    // permission prompts instead of aborting on a privacy violation.
+    var lsError: Error?
+    do {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.arguments = ["--session", sessionID.uuidString]
+        configuration.activates = true
+        _ = try await NSWorkspace.shared.openApplication(at: bundle, configuration: configuration)
+    } catch {
+        lsError = error
+    }
+
+    if lsError == nil {
+        // Verify the launched app actually attached to the session; some
+        // bundles (and stale registrations) report success without starting.
+        let store = SessionStore()
+        for _ in 0..<12 {
+            try await Task.sleep(for: .seconds(0.5))
+            if let record = try? store.loadRecord(sessionID), record.state != .waiting {
+                return
+            }
+            if store.appLock(sessionID).liveHolder() != nil { return }
+        }
+        lsError = SessionError.appNotInstalled("LaunchServices launch did not attach within 6 s")
+    }
+
+    // Direct fallback: exec the bundle binary; the launcher's own exit does
+    // not affect the waiting loop.
     let process = Process()
     process.executableURL = binary
     process.arguments = ["--session", sessionID.uuidString]
@@ -267,7 +296,11 @@ func launchApp(for sessionID: UUID) throws {
         try process.run()
         // The app outlives the launcher on purpose.
     } catch {
-        throw SessionError.appNotInstalled("cannot launch \(binary.path): \(error)")
+        var message = "direct launch failed: \(error)"
+        if let lsError {
+            message = "LaunchServices launch failed (\(lsError)); " + message
+        }
+        throw SessionError.appNotInstalled(message)
     }
 }
 
@@ -315,7 +348,7 @@ func finishWaiting(_ waitResult: WaitResult, record: SessionRecord,
     }
 }
 
-func runCommand(_ arguments: [String]) -> Never {
+func runCommand(_ arguments: [String]) async -> Never {
     let (inputArgument, outputArgument, timeout) = parseRunArguments(arguments)
     let inputURL = URL(fileURLWithPath: expandPath(inputArgument))
     let outputURL = URL(fileURLWithPath: expandPath(outputArgument))
@@ -365,7 +398,7 @@ func runCommand(_ arguments: [String]) -> Never {
     }
 
     do {
-        try launchApp(for: input.sessionID)
+        try await launchApp(for: input.sessionID)
     } catch let error as SessionError {
         waitLock.releaseIfMine()
         store.removeWaitingSession(input.sessionID)
@@ -477,7 +510,7 @@ case nil, "--help", "-h":
 case "--version":
     print("voice-questions 0.4.0")
 case "run":
-    runCommand(Array(arguments.dropFirst()))
+    await runCommand(Array(arguments.dropFirst()))
 case "resume":
     resumeCommand(Array(arguments.dropFirst()))
 case "status":
