@@ -27,35 +27,60 @@ run_expect() { # expected-exit label command...
     echo "ok $label"
 }
 
-# stub app: consumes --session <id>, marks the session complete with a valid
-# partial result after a short delay
-STUB="$WORK/stub.app/Contents/MacOS/VoiceQuestions"
+# stub app: a real Mach-O (LaunchServices refuses script bundles), compiled
+# once per run. Consumes --session <id>, marks the session complete with a
+# valid partial result.
+STUB_APP="$WORK/stub.app"
+STUB="$STUB_APP/Contents/MacOS/VoiceQuestions"
 mkdir -p "$(dirname "$STUB")"
-cat > "$STUB" <<'SH'
-#!/bin/bash
-id="$2"
-dir="$STORE_BASE/$id"
-sleep 1
-python3 - "$dir" <<'PYEOF'
-import json, sys, time
-directory = sys.argv[1]
-inp = json.load(open(f"{directory}/input.json"))
-questions = inp["questions"]
-half = len(questions) // 2
-items = []
-for i, q in enumerate(questions):
-    if i < half:
-        items.append({"question": q, "answer_state": "answered", "answer_text": f"отве́т {i+1}"})
-    else:
-        items.append({"question": q, "answer_state": "unanswered", "answer_text": None})
-json.dump({"schema_version": 1, "session_id": inp["session_id"], "status": "partial",
-           "items": items}, open(f"{directory}/result.json", "w"), ensure_ascii=False)
-rec = json.load(open(f"{directory}/session.json"))
-rec.update(state="complete", result_status="partial", updated_at_unix=time.time())
-json.dump(rec, open(f"{directory}/session.json", "w"))
-PYEOF
-SH
-chmod +x "$STUB"
+cat > "$WORK/stubmain.swift" <<'SWIFT'
+import Foundation
+
+let args = CommandLine.arguments
+let idIndex = args.firstIndex(of: "--session").map { $0 + 1 } ?? 0
+let sessionID = args.count > idIndex ? args[idIndex] : ""
+let storeBase = ProcessInfo.processInfo.environment["STORE_BASE"] ?? ""
+let directory = storeBase + "/" + sessionID
+
+let inputURL = URL(fileURLWithPath: directory + "/input.json")
+let inputData = try! Data(contentsOf: inputURL)
+let input = try! JSONSerialization.jsonObject(with: inputData) as! [String: Any]
+let questions = input["questions"] as! [[String: Any]]
+let half = questions.count / 2
+
+var items: [[String: Any]] = []
+for (index, question) in questions.enumerated() {
+    var item: [String: Any] = ["question": question]
+    if index < half {
+        item["answer_state"] = "answered"
+        item["answer_text"] = "отвеченный \(index + 1)"
+    } else {
+        item["answer_state"] = "unanswered"
+        item["answer_text"] = NSNull()
+    }
+    items.append(item)
+}
+
+let result: [String: Any] = [
+    "schema_version": 1,
+    "session_id": sessionID,
+    "status": "partial",
+    "items": items,
+]
+let resultData = try! JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+try! resultData.write(to: URL(fileURLWithPath: directory + "/result.json"))
+
+let recordURL = URL(fileURLWithPath: directory + "/session.json")
+var record = try! JSONSerialization.jsonObject(with: Data(contentsOf: recordURL)) as! [String: Any]
+record["state"] = "complete"
+record["result_status"] = "partial"
+record["updated_at_unix"] = Date().timeIntervalSince1970
+let recordData = try! JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted])
+try! recordData.write(to: recordURL)
+SWIFT
+swiftc -suppress-warnings -o "$STUB" "$WORK/stubmain.swift" \
+    || { echo "stub compile failed"; exit 1; }
+
 export STORE_BASE="$STORE" VOICE_QUESTIONS_APP_BUNDLE="$WORK/stub.app"
 
 python3 - "$WORK" <<'PYEOF'
@@ -97,7 +122,7 @@ result = json.load(open(sys.argv[1]))
 items = result["items"]
 assert result["status"] == "partial", result["status"]
 assert len(items) == 12
-assert items[0]["answer_text"].startswith("отве́т"), items[0]["answer_text"]
+assert items[0]["answer_text"].startswith("отвеченный"), items[0]["answer_text"]
 assert items[0]["answer_state"] == "answered"
 assert items[-1]["answer_state"] == "unanswered" and items[-1]["answer_text"] is None
 assert items[2]["question"].get("source_ref") == "integration/3"
