@@ -33,6 +33,18 @@ app: build
 run: app
 	open "$(APP_BUNDLE)"
 
+# One-command acceptance battery: opens the signed app with the synthetic
+# 30-question fixture and waits for the submission. The CLI prints the session
+# id and the output path; a quit mid-battery is resumed with
+# `voice-questions resume <id>`.
+acceptance: app
+	$(SWIFT_ENV) $(SWIFT) build --show-bin-path >/dev/null
+	"$$($(SWIFT_ENV) $(SWIFT) build --show-bin-path)/voice-questions" run \
+		--input "$(CURDIR)/Examples/acceptance-30.json" \
+		--output "$(HOME)/Desktop/voice-questions-acceptance.json" \
+		--timeout 5400
+	@printf 'Acceptance result: %s\n' "$(HOME)/Desktop/voice-questions-acceptance.json"
+
 PROTO_APP_BUNDLE := dist/Prototype.app
 
 proto-app: build
