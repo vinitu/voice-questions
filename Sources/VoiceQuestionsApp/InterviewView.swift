@@ -1,13 +1,13 @@
 import SwiftUI
 import VoiceQuestionsCore
 
-// The space-only interview window: one column, one question at a time. Space
-// drives everything (start → stop → accept → advance → submit when done);
-// the hint line always renders the current stage and errors.
+// The space-only interview window, matching docs/space-only-interview-mockup.html:
+// left — vertical question list with row states («Не отвечен», mic «Запись»,
+// «Отвечен», «Пропущен»); right — question, answer area, footer hint with
+// the Space verb. Space is the single control; Esc only ends editing.
 
 struct RootView: View {
     @State private var model: SessionViewModel?
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -25,7 +25,7 @@ struct RootView: View {
                         status == .submitted ? "Результат отправлен"
                             : "Отправлено частично",
                         systemImage: "tray.and.arrow.up.fill",
-                        description: Text("Окно можно закрыть."))
+                        description: Text("Ответы отправлены. Окно закрыто."))
                 case .interviewing:
                     InterviewContentView(model: model)
                 }
@@ -37,6 +37,7 @@ struct RootView: View {
         .onDisappear {
             model?.keyboard.remove()
         }
+        .frame(minWidth: 720, minHeight: 480)
     }
 
     private func loadSessionFromLaunchArguments() {
@@ -63,87 +64,167 @@ private struct InterviewContentView: View {
     @FocusState private var editorFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            header
-            promptBlock
-            editor
-            hintLine
+        HSplitView {
+            questionList
+                .frame(minWidth: 250, maxWidth: 320)
+            detail
+                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(20)
-        .frame(maxWidth: 640, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var header: some View {
-        Text("Вопрос \(model.activeIndex + 1) из \(model.totalCount)")
-            .font(.headline)
+    // MARK: left — vertical list without headings or counters
+
+    private var questionList: some View {
+        List(selection: Binding<Int?>(
+            get: { model.activeIndex },
+            set: { newValue in
+                guard let newValue, model.questions.indices.contains(newValue) else { return }
+                model.selectQuestion(newValue)
+            })) {
+            ForEach(Array(model.questions.enumerated()), id: \.element.id) { index, question in
+                QuestionRow(
+                    prompt: question.prompt,
+                    progress: model.progress[question.id] ?? .unanswered,
+                    isRecording: model.speech?.recordingQuestionID == question.id
+                        && model.captureActive)
+                    .tag(index)
+            }
+        }
+        .listStyle(.sidebar)
     }
 
-    private var promptBlock: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    // MARK: right — detail pane without numbering
+
+    private var detail: some View {
+        VStack(alignment: .leading, spacing: 14) {
             Text(model.currentQuestion?.prompt ?? "")
                 .font(.title3.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+
             if let context = model.currentQuestion?.context, !context.isEmpty {
                 Text(context)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
             if let choices = model.currentQuestion?.choices, !choices.isEmpty {
                 Text("Варианты: " + choices.map(\.label).joined(separator: " · "))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-        }
-    }
 
-    private var editor: some View {
-        TextEditor(text: Binding(
-            get: { model.currentTranscript },
-            set: { model.editDraft($0) }))
-        .frame(minHeight: 110, maxHeight: 170)
-        .padding(6)
-        .scrollContentBackground(.hidden)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1))
-        .overlay(alignment: .topLeading) {
-            if model.currentTranscript.isEmpty {
-                Text("Ответ появится здесь; щелчок — правка вручную")
-                    .font(.callout)
-                    .foregroundStyle(Color.secondary.opacity(0.6))
-                    .padding(10)
-                    .allowsHitTesting(false)
-            }
+            answerArea
+
+            hint
         }
-        .focused($editorFocused)
-        .onChange(of: model.isEditing) { _, isEditing in
-            editorFocused = isEditing
-        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
         .onTapGesture {
+            // Clicking the empty answer area after an error enters editing.
+            guard model.currentTranscript.isEmpty else { return }
             model.enterEditing()
         }
     }
 
-    private var hintLine: some View {
-        Text(model.hintLine())
-            .font(.callout)
-            .foregroundStyle(hintColor)
-            .fixedSize(horizontal: false, vertical: true)
+    private var answerArea: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Ваш ответ")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextEditor(text: Binding(
+                get: { model.currentTranscript },
+                set: { model.editDraft($0) }))
+            .frame(minHeight: 64, maxHeight: 120)
+            .padding(6)
+            .scrollContentBackground(.hidden)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1))
+            .overlay(alignment: .topLeading) {
+                if model.currentTranscript.isEmpty {
+                    Text("Распознанный или набранный ответ появится здесь")
+                        .font(.callout)
+                        .foregroundStyle(Color.secondary.opacity(0.6))
+                        .padding(10)
+                        .allowsHitTesting(false)
+                }
+            }
+            .focused($editorFocused)
+            .onChange(of: model.isEditing) { _, isEditing in
+                editorFocused = isEditing
+            }
+            .onTapGesture {
+                model.enterEditing()
+            }
+        }
     }
 
-    private var hintColor: Color {
-        if case .commitFailed = model.stage { return .red }
-        if case .failed = model.stage { return .red }
-        return model.stage == .recording ? .red : .secondary
+    private var hint: some View {
+        HStack(spacing: 8) {
+            if model.isEditing {
+                Text(InterviewText.escKey).font(.callout.weight(.semibold))
+                Text(InterviewText.finishEditingVerb).font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                if !model.statusText.isEmpty {
+                    Text(model.statusText).font(.callout)
+                        .foregroundStyle(statusColor).monospacedDigit()
+                }
+                if !model.spaceVerb.isEmpty {
+                    Text(InterviewText.spaceKey).font(.callout.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.5)))
+                    Text(model.spaceVerb).font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .animation(.none, value: model.stage)
+    }
+
+    private var statusColor: Color {
+        model.failureHint.isEmpty
+            ? (model.stage == .recording ? .red : .secondary)
+            : .red
     }
 }
 
-extension InterviewStage {
-    var isRecording: Bool {
-        if case .recording = self { return true }
-        return false
+private struct QuestionRow: View {
+    let prompt: String
+    let progress: QuestionProgress
+    let isRecording: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if isRecording {
+                Image(systemName: "mic.fill")
+                    .foregroundStyle(Color.red)
+            } else {
+                let color: Color = progress == .answered ? Color.green
+                    : progress == .skipped ? Color.red
+                    : Color.secondary
+                Image(systemName: progress.symbol)
+                    .foregroundStyle(color)
+            }
+            Text(prompt)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Text(rowLabel)
+                .font(.caption)
+                .foregroundStyle(isRecording ? .red : .secondary)
+        }
     }
+
+    private var rowLabel: String {
+        if isRecording { return InterviewText.recordingLabel }
+        return progress.label
+    }
+}
+
+private struct HintView: View {
+    var body: some View { EmptyView() }
 }

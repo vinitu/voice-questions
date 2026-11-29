@@ -10,21 +10,25 @@ import VoiceQuestionsCore
 //   advance; silent/failure → retry; all accepted → commit; committing → ignore.
 // Any press maps through handleSpace(); nothing else drives the interview.
 
-/// User-visible stage rendered by the hint line.
+/// Interview phases mirroring the mockup:
+/// ready → starting → recording → transcribing → answer → confirm → sending
+/// (→ closed). A silent attempt returns to `ready` (retry hint).
 enum InterviewStage: Equatable {
+    case ready
     case starting
     case recording
     case transcribing
-    case needsAcceptance   // transcript/draft present, Space accepts
-    case editing           // deliberate text edit
-    case readyToSubmit     // all accepted
-    case committing
-    case commitFailed(String)
-    case failed(String)    // silent capture / permission / device
+    case answer              // nonempty draft on the current question
+    case confirm             // all accepted; Space sends
+    case sending
+    case emptyAfterAttempt   // silent capture: «Записать заново»
+    case editing             // overlays the verb with Esc «Закончить правку»
 }
 
 @MainActor
 final class SessionViewModel: ObservableObject {
+    /// Inline failure for the hint line; no transcript text is ever stored.
+    @Published var failureHint: String = ""
     enum InterviewPhase: Equatable {
         case loading
         case interviewing
@@ -35,16 +39,14 @@ final class SessionViewModel: ObservableObject {
     /// Speech capture for this session; created in prepare before first use.
     @Published var speech: SpeechCaptureController?
     /// The visible stage rendered by the hint line.
-    @Published var stage: InterviewStage = .starting
+    @Published var stage: InterviewStage = .ready
     /// Whether the user deliberately entered text editing.
     @Published var isEditing = false
     /// Per-question accepted/edited texts (draft store mirrors both).
     @Published var texts: [String: String] = [:]
-    /// accepted | draft | unanswered-derived progress per question.
+    /// accepted | draft | unanswered progress per question.
     @Published var progress: [String: QuestionProgress] = [:]
     @Published var activeIndex = 0
-    /// Latest failure text (kept out of history; rendered inline).
-    private(set) var failureText: String = ""
 
     private(set) var sessionID: UUID?
     private(set) var input: SessionInput?
@@ -116,6 +118,43 @@ final class SessionViewModel: ObservableObject {
         phase = .interviewing
     }
 
+    /// The mic-visible flag and the footer hint fields (published for the view).
+    @Published var captureActive = false
+    @Published var statusText: String = ""
+    @Published var spaceVerb: String = ""
+
+    // MARK: space helpers
+
+    /// Space на вопросе с черновиком: принять; иначе ничего.
+    func acceptCurrentIfText() {
+        guard let question = currentQuestion,
+              let currentProgress = progress[question.id],
+              currentProgress == .draft || currentProgress == .unanswered,
+              let text = texts[question.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else { return }
+        progress[question.id] = .answered
+        autosave()
+    }
+
+    // MARK: list navigation and submission
+
+    /// Click / arrow selection from the vertical list. Leaving a question
+    /// with nonempty text accepts it automatically.
+    func selectQuestion(_ index: Int) {
+        guard phase == .interviewing,
+              questions.indices.contains(index), index != activeIndex else { return }
+        acceptCurrentIfText()
+        activeIndex = index
+    }
+
+    /// The list-tail row: submit the batch to the agent.
+    func requestSubmit() {
+        guard phase == .interviewing else { return }
+        acceptCurrentIfText()
+        handleSpace()
+    }
+
     // MARK: view helpers
 
     var questions: [Question] { input?.questions ?? [] }
@@ -129,44 +168,37 @@ final class SessionViewModel: ObservableObject {
         return texts[question.id] ?? ""
     }
 
-    /// The single hint line for the current stage.
-    func hintLine() -> String {
-        if let speech, isBusyCapture(speech.phase) {
+    private func phaseFailed(_ message: String) {
+        failureHint = message
+        phase = .failed(message)
+    }
+
+    /// Recomputes the visible stage + the footer hint from the live state.
+    func refreshStage() {
+        guard phase == .interviewing else { return }
+        if isEditing { stage = .editing; return }
+        failureHint = failureHint.isEmpty ? "" : failureHint // stays until success
+        if allAccepted && !committing { stage = .confirm; statusText = InterviewText.confirmStatus; spaceVerb = InterviewText.submitVerb; return }
+        if committing { stage = .sending; statusText = InterviewText.sendingStatus; spaceVerb = ""; return }
+        if let speech {
             switch speech.phase {
-            case .starting:
-                return InterviewText.starting
-            case .recording:
-                return InterviewText.recording
-            case .transcribing:
-                return InterviewText.transcribing
-            default: break
+            case .starting: stage = .starting; statusText = ""; spaceVerb = InterviewText.startingVerb; return
+            case .recording: stage = .recording; statusText = ""; spaceVerb = InterviewText.stopVerb; return
+            case .transcribing: stage = .transcribing; statusText = InterviewText.transcribingStatus; spaceVerb = ""; return
+            case .done, .idle, .failed: break
             }
         }
-        switch stage {
-        case .needsAcceptance:
-            return InterviewText.needsAcceptance
-        case .readyToSubmit:
-            return InterviewText.readyToSubmit(acceptedCount: acceptedCount, total: totalCount)
-        case .committing:
-            return InterviewText.committing
-        case .commitFailed(let detail):
-            return InterviewText.commitFailed(detail)
-        case .failed(let detail):
-            return detail
-        case .editing:
-            return InterviewText.editing
-        default:
-            return InterviewText.idle(spaceHint: InterviewText.spaceHint)
+        let draft = currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !draft.isEmpty {
+            stage = .answer
+            statusText = failureHint
+            spaceVerb = activeIndex == questions.count - 1
+                ? InterviewText.acceptLastVerb : InterviewText.acceptVerb
+        } else {
+            stage = .ready
+            statusText = failureHint
+            spaceVerb = InterviewText.startingVerb
         }
-    }
-
-    func isBusyCapture(_ phase: SpeechPhase) -> Bool {
-        phase.isBusy
-    }
-
-    private func phaseFailed(_ message: String) {
-        failureText = message
-        stage = .failed(message)
     }
 
     private func firstRemainingIndex() -> Int {
@@ -182,7 +214,7 @@ final class SessionViewModel: ObservableObject {
     // MARK: Space state machine
 
     func handleSpace() {
-        guard phase == .interviewing, let speech else { return }
+        guard phase == .interviewing, !isEditing, let speech else { return }
         let capturePhase = speech.phase
 
         switch capturePhase {
@@ -199,18 +231,21 @@ final class SessionViewModel: ObservableObject {
         }
 
         if committing { return }
-        if allAccepted {
-            commitAll()
-            return
-        }
-        if (progress[currentQuestion?.id ?? ""] ?? .unanswered) == .draft,
-           !(currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+
+        let draft = currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !draft.isEmpty {                    // phase: answer
             acceptCurrentAndAdvance()
             return
         }
-        // Silent failure or no draft yet: start (or retry) the capture.
-        guard let question = currentQuestion else { return }
-        speech.startRecording(questionID: question.id)
+        if allAccepted {                        // everything accepted → confirm/sending
+            commitAll()
+            return
+        }
+        // silence/empty — the mock's `empty` phase: retry the capture
+        failureHint = ""
+        statusText = ""
+        speech.startRecording(questionID: currentQuestion?.id ?? "")
+        refreshStage()
     }
 
     /// A transcript arrived for the current recording: store it as a draft
@@ -222,6 +257,7 @@ final class SessionViewModel: ObservableObject {
         texts[questionID] = cleaned
         progress[questionID] = cleaned.isEmpty ? .unanswered : .draft
         autosave()
+        refreshStage()
     }
 
     /// Space on a question with a draft: accept and advance to the first
@@ -237,8 +273,20 @@ final class SessionViewModel: ObservableObject {
         progress[question.id] = .answered
         autosave()
         activeIndex = firstRemainingIndex()
+        failureHint = ""
         if allAccepted {
-            stage = .readyToSubmit
+            stage = .confirm
+            statusText = InterviewText.confirmStatus
+            spaceVerb = InterviewText.submitVerb
+        } else if let next = currentQuestion,
+                  (texts[next.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            stage = .ready    // «Начать запись»
+            statusText = ""
+            spaceVerb = InterviewText.startingVerb
+        } else {
+            stage = .answer   // a restored draft awaits acceptance
+            statusText = failureHint
+            spaceVerb = InterviewText.acceptVerbOrLastVerb(activeIndex: activeIndex, count: questions.count)
         }
     }
 
@@ -264,12 +312,7 @@ final class SessionViewModel: ObservableObject {
     func leaveEditing() {
         isEditing = false
         NSApp.keyWindow?.makeFirstResponder(nil)
-        stage = currentStageAfterEdit()
-    }
-
-    private func currentStageAfterEdit() -> InterviewStage {
-        if allAccepted { return .readyToSubmit }
-        return .needsAcceptance
+        refreshStage()
     }
 
     // MARK: draft persistence
@@ -312,21 +355,23 @@ final class SessionViewModel: ObservableObject {
         guard let sessionID, !committing else { return }
         guard allAccepted else { return }
         committing = true
-        stage = .committing
+        stage = .sending
         do {
             let input = try store.loadInput(sessionID)
             let result = buildResult()
             try validateSessionResult(result, against: input)
             try store.commitResult(result)
             store.appLock(sessionID).releaseIfMine()
+            committing = false
             phase = .finished(result.status)
             try? FileManager.default.removeItem(
                 at: store.sessionDirectory(sessionID).appendingPathComponent("audio"))
             NSApp.terminate(nil)
         } catch {
             committing = false
-            phaseFailed("Отправка не удалась: \(error). Пробел — повторить.")
-            stage = .commitFailed(String(describing: error))
+            stage = .confirm
+            phase = .interviewing
+            failureHint = "Отправка не удалась: \(error). Пробел — повторить."
         }
     }
 
@@ -372,20 +417,22 @@ enum QuestionProgress: String, Codable, Equatable, Sendable {
     }
 }
 
-/// Text constants for the hint line, kept together for the docs copy.
+/// Hint-line texts, mirroring the mockup verbs.
 enum InterviewText {
-    static let starting = "Запуск микрофона…"
-    static let recording = "Запись · Пробел — остановить"
-    static let transcribing = "Распознаём…"
-    static let needsAcceptance = "Пробел — принять и перейти"
-    static let editing = "Редактирование · Пробел — пробел, Esc — вернуться"
-    static let committing = "Отправляем…"
-    static func readyToSubmit(acceptedCount: Int, total: Int) -> String {
-        "Все \(total) ответов готовы. Пробел — отправить всё агенту"
+    static let spaceKey = "Пробел"
+    static let escKey = "Esc"
+    static let startingVerb = "Начать запись"
+    static let stopVerb = "Остановить запись"
+    static let acceptVerb = "Принять и продолжить"
+    static let acceptLastVerb = "Принять ответ"
+    static let submitVerb = "Отправить всё агенту"
+    static let retryVerb = "Записать заново"
+    static let finishEditingVerb = "Закончить правку"
+    static let recordingLabel = "Запись"
+    static let transcribingStatus = "Распознаём…"
+    static let confirmStatus = "Все ответы готовы"
+    static let sendingStatus = "Отправляем…"
+    static func acceptVerbOrLastVerb(activeIndex: Int, count: Int) -> String {
+        activeIndex == count - 1 ? acceptLastVerb : acceptVerb
     }
-    static func commitFailed(_ detail: String) -> String {
-        "Отправка не удалась. Пробел — повторить."
-    }
-    static func idle(spaceHint: String) -> String { spaceHint }
-    static let spaceHint = "Пробел — записать"
 }
