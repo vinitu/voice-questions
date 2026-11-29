@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: vinitu-net/github-workflows/.github/workflows/workflow-merge-pull-requests.yml@v1.1.0
+    uses: vinitu/github-workflows/.github/workflows/workflow-merge-pull-requests.yml@v1.1.0
     with:
       target-branch: dev
       merge-method: squash
