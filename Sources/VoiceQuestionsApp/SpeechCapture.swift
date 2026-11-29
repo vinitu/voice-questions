@@ -91,14 +91,21 @@ final class PCMFormatError: Error, CustomStringConvertible {
 
 /// Wraps AVCaptureSession for one microphone and forwards PCM buffers. PCM
 /// sources only; non-PCM sources surface `.unsupportedFormat`.
+/// ONE capture session per controller, reused across questions: creating a
+/// fresh AVCaptureSession for the same device made every recording after the
+/// first deliver silence. configure() rebinds a changed device; run()/stop()
+/// just start and stop the flow of buffers.
 final class MicCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     private let session = AVCaptureSession()
     private var deviceInput: AVCaptureDeviceInput?
-    private var output: AVCaptureAudioDataOutput?
     var onBuffer: (@Sendable (AVAudioPCMBuffer, AVAudioFormat) -> Void)?
     var onError: (@Sendable (Error) -> Void)?
+    private let queue = DispatchQueue(label: "voicequestions.capture")
 
-    func start(device: AVCaptureDevice) throws {
+    func configure(device: AVCaptureDevice) throws {
+        if let current = deviceInput, current.device.uniqueID == device.uniqueID {
+            return // already bound to this device
+        }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .high
@@ -108,24 +115,17 @@ final class MicCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         } catch {
             throw SpeechFailure.deviceUnavailable
         }
-        if let current = deviceInput, session.inputs.contains(current) {
+        if let current = deviceInput {
             session.removeInput(current)
         }
         deviceInput = input
         guard session.canAddInput(input) else { throw SpeechFailure.deviceUnavailable }
         session.addInput(input)
-
-        let output = AVCaptureAudioDataOutput()
-        guard session.canAddOutput(output) else { throw SpeechFailure.deviceUnavailable }
-        self.output = output
-        output.setSampleBufferDelegate(self, queue: DispatchQueue(label: "voicequestions.capture"))
-        session.addOutput(output)
     }
 
     func run() throws {
-        guard !session.isRunning, !session.inputs.isEmpty else {
-            throw SpeechFailure.deviceUnavailable
-        }
+        guard deviceInput != nil else { throw SpeechFailure.deviceUnavailable }
+        guard !session.isRunning else { return }
         session.startRunning()
     }
 
@@ -322,7 +322,7 @@ final class RecordingRun: @unchecked Sendable {
 
     let token: CaptureToken
     var onNonPCM: (@Sendable () -> Void)?
-    private let capture = MicCapture()
+    private(set) var active = false
     private var pipeline: DictationPipeline?
     private var analyzerFormat: AVAudioFormat?
     private var converter: AVAudioConverter?
@@ -336,30 +336,18 @@ final class RecordingRun: @unchecked Sendable {
         self.audioURL = audioURL
     }
 
-    /// Starts capture; dictation setup failure is not fatal — the SFSpeechURL
-    /// fallback transcribes the file afterwards.
-    func start(
-        device: AVCaptureDevice, pipeline: DictationPipeline?
-    ) throws {
+    /// The run goes live: buffers from the SHARED capture start flowing here.
+    func start(pipeline: DictationPipeline?) {
         if let pipeline {
             self.pipeline = pipeline
             analyzerFormat = pipeline.bestFormat
         }
-        capture.onBuffer = { [weak self] buffer, format in
-            self?.handle(buffer: buffer, format: format)
-        }
-        capture.onError = { [weak self] _ in
-            guard let self else { return }
-            // Non-PCM source: stop cleanly; the controller reports the failure.
-            self.capture.stop()
-            self.onNonPCM?()
-        }
-        try capture.start(device: device)
-        try capture.run()
+        active = true
     }
 
+    /// Stops the flow of buffers into this run without finishing it.
     func stop() {
-        capture.stop()
+        active = false
     }
 
     /// Live partial transcript from the dictation pipeline, if any.
@@ -370,7 +358,7 @@ final class RecordingRun: @unchecked Sendable {
     /// Returns the recognized text through the dictation pipeline, or through
     /// the file fallback, or an empty string when nothing was recognized.
     func finish() async -> (text: String, engine: String) {
-        capture.stop()
+        active = false
         speechDebugLog.line("run finish for \(token.questionID)")
         var text = ""
         var engine = "DictationTranscriber"
@@ -394,7 +382,7 @@ final class RecordingRun: @unchecked Sendable {
         return (text, engine)
     }
 
-    private func handle(buffer: AVAudioPCMBuffer, format: AVAudioFormat) {
+    func handle(buffer: AVAudioPCMBuffer, format: AVAudioFormat) {
         let level = SpeechMeter.rms(of: buffer)
         let clamped = min(max(level * 4, 0), 1)
         onLevel?(clamped)
@@ -439,6 +427,14 @@ final class SpeechCaptureController: ObservableObject {
     var onTranscript: ((_ questionID: String, _ rawText: String, _ engine: String) -> Void)?
 
     private var run: RecordingRun?
+    /// One shared capture for the whole interview: a fresh AVCaptureSession
+    /// per question made every recording after the first deliver silence.
+    private let capture = MicCapture()
+    private var configuredDeviceUID: String?
+    /// A prepared dictation pipeline kept for the next recording, so a Space
+    /// press starts instantly instead of paying the model warm-up.
+    private var warmPipeline: DictationPipeline?
+    private var warmingPipeline = false
     private var elapsedTimer: Timer?
     private var startedAt: Date?
     private var recorderID = 0
@@ -540,11 +536,18 @@ final class SpeechCaptureController: ObservableObject {
             return
         }
 
-        var pipeline: DictationPipeline?
-        do {
-            pipeline = try await DictationPipeline(locale: locale)
-        } catch {
-            pipeline = nil // file fallback still records and transcribes
+        // A pipeline warmed right after the previous recording starts serving
+        // this press instantly; otherwise prepare one here (slower).
+        let pipeline: DictationPipeline?
+        if let warm = warmPipeline {
+            warmPipeline = nil
+            pipeline = warm
+        } else {
+            do {
+                pipeline = try await DictationPipeline(locale: locale)
+            } catch {
+                pipeline = nil // file fallback still records and transcribes
+            }
         }
 
         recorderID += 1
@@ -565,11 +568,26 @@ final class SpeechCaptureController: ObservableObject {
             }
         }
         do {
-            try newRun.start(device: device, pipeline: pipeline)
+            // Bind the shared capture to the selected device (rebinds only on
+            // a device change) and start the buffer flow.
+            try capture.configure(device: device)
+            configuredDeviceUID = device.uniqueID
+            capture.onBuffer = { [weak self, weak newRun] buffer, format in
+                newRun?.handle(buffer: buffer, format: format)
+            }
+            capture.onError = { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.endRunCleanup()
+                    self.phase = .failed(reason: SpeechFailure.unsupportedFormat.message)
+                }
+            }
+            try capture.run()
         } catch {
             phase = .failed(reason: SpeechFailure.deviceUnavailable.message)
             return
         }
+        newRun.start(pipeline: pipeline)
         run = newRun
         startedAt = Date()
         lastElapsed = 0
@@ -598,6 +616,7 @@ final class SpeechCaptureController: ObservableObject {
                 } else {
                     self.phase = .done(engine: outcome.engine)
                 }
+                self.ensureWarmPipeline()
             }
         }
     }
@@ -628,9 +647,29 @@ final class SpeechCaptureController: ObservableObject {
         if case .recording = phase {
             run?.stop()
         }
+        capture.stop()
         elapsedTimer?.invalidate()
         elapsedTimer = nil
         meterLevel = 0
+    }
+
+    /// Called when the session window opens.
+    func warmUp() {
+        ensureWarmPipeline()
+    }
+
+    /// Prepares a dictation pipeline in the background so the next Space
+    /// press starts recording with zero warm-up delay.
+    private func ensureWarmPipeline() {
+        guard warmPipeline == nil, !warmingPipeline else { return }
+        warmingPipeline = true
+        Task {
+            let pipeline = try? await DictationPipeline(locale: locale)
+            await MainActor.run {
+                warmPipeline = pipeline
+                warmingPipeline = false
+            }
+        }
     }
 
     private func startElapsedTimer() {
