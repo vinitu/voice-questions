@@ -92,6 +92,15 @@ private struct InterviewContentView: View {
                         && model.captureActive)
                     .tag(index)
             }
+            // Last item: hand the whole batch back to the agent.
+            HStack(spacing: 8) {
+                Image(systemName: "tray.and.arrow.up")
+                    .foregroundStyle(Color.green)
+                Text("Отправить всё агенту")
+                    .font(.callout.weight(.semibold))
+                Spacer()
+            }
+            .tag(-1)
         }
         .listStyle(.sidebar)
     }
