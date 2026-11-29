@@ -371,7 +371,7 @@ private struct QuestionEditorView: View {
         let color: Color = progress == .answered ? Color.green
             : progress == .skipped ? Color.red
             : Color.secondary
-        return Label(progress.label, systemImage: progress.symbol)
+        return Image(systemName: progress.symbol)
             .foregroundStyle(color)
             .font(.callout.weight(.medium))
             .padding(.vertical, 2)
@@ -400,7 +400,6 @@ private struct ReviewListView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(progress.label).foregroundStyle(.secondary).font(.caption)
                     }
                     .padding(.vertical, 4)
                 }

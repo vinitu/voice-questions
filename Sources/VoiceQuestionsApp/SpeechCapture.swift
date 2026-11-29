@@ -587,6 +587,9 @@ final class SpeechCaptureController: ObservableObject {
             let outcome = await current.finish()
             await MainActor.run {
                 guard self.run === current else { return }
+                // The finished run must release its slot, or every later
+                // start dies in the single-writer guard.
+                self.run = nil
                 self.recordingQuestionID = nil
                 self.liveVolatile = ""
                 self.onTranscript?(current.token.questionID, outcome.text, outcome.engine)
