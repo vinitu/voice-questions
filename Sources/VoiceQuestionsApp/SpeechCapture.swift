@@ -41,12 +41,14 @@ struct SpeechDevice: Identifiable, Equatable {
 
 enum SpeechPhase: Equatable {
     case idle
+    case starting
     case recording(elapsed: Int)
     case transcribing
     case done(engine: String)
     case failed(reason: String)
 
     var isBusy: Bool {
+        if case .starting = self { return true }
         if case .recording = self { return true }
         if case .transcribing = self { return true }
         return false
@@ -503,16 +505,32 @@ final class SpeechCaptureController: ObservableObject {
     // MARK: recording lifecycle
 
     /// A new recording can start whenever nothing is running.
-    var canRecord: Bool { !phase.isBusy }
+    var canRecord: Bool { !phase.isBusy && !launchingRecording && run == nil }
 
     func startRecording(questionID: String) {
-        guard !phase.isBusy, !launchingRecording, self.run == nil else { return }
+        speechDebugLog.line("start recording attempt for \(questionID): phase=\(String(describing: phase)) busy=\(phase.isBusy)")
+        guard canRecord else { return }
         launchingRecording = true
-        // Reflect the attempt immediately: canRecord flips false here, so a
-        // held Space cannot spawn parallel launches or permission prompts.
-        phase = .recording(elapsed: 0)
+        phase = .starting
         recordingQuestionID = questionID
         Task { await beginRecording(questionID: questionID) }
+    }
+
+    /// Queued when Space presses again while the launch is still starting.
+    private var queuedStopForLaunch = false
+
+    /// A Space press during the asynchronous startup queues the stop.
+    func requestStopForCurrentAttempt() {
+        guard launchingRecording, case .starting = phase else {
+            speechDebugLog.line("queued stop ignored: nothing launching")
+            return
+        }
+        queuedStopForLaunch = true
+        speechDebugLog.line("stop queued for the starting attempt")
+        if let current = run { // engine already live → finish immediately
+            queuedStopForLaunch = false
+            stopRecording()
+        }
     }
 
     private func beginRecording(questionID: String) async {
