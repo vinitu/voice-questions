@@ -1,0 +1,61 @@
+name: CI · PR Check · Merge
+
+# Repo-local: check every pull request targeting dev, then merge it. This
+# workflow never tags: ci-main.yml tags and releases on the push to dev that
+# the merge produces. Tagging here would tag the previous commit, because
+# `gh pr merge --auto` returns before GitHub has merged.
+#
+# The merge uses the GHA_RELEASE_TOKEN secret (a personal access token). A
+# merge made with the built-in GITHUB_TOKEN starts no `on: push` workflow,
+# so ci-main.yml would never run.
+#
+# Checks are `make check`: it builds the CLI and the SwiftUI app, runs the
+# CLI smoke tests, and verifies the ad hoc signature of the app bundle.
+
+on:
+  pull_request:
+    branches:
+      - dev
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Build & smoke check
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: make check
+        run: make check
+
+  # The direct-merge fallback in workflow-merge-pull-requests.yml is safe
+  # here only because this job needs check: it runs after make check passed.
+  merge_prs:
+    name: Merge PR
+    needs:
+      - check
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false }}
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: vinitu-net/github-workflows/.github/workflows/workflow-merge-pull-requests.yml@v1.1.0
+    with:
+      target-branch: dev
+      merge-method: squash
+      pull-requests: ${{ toJson(github.event.pull_request) }}
+    secrets:
+      gh_token: ${{ secrets.GHA_RELEASE_TOKEN }}

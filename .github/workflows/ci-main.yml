@@ -1,0 +1,103 @@
+name: CI · Dev Push · Release
+
+# Repo-local: every push to dev becomes a tag and a GitHub Release, so the
+# agent skill and local tooling can pin to @vX.Y.Z. The bump comes from the
+# head branch of the most recent pull request merged into dev:
+# major/ → major, feature/ or features/ → minor,
+# fix/ or fixes/ → patch, anything else → patch.
+#
+# A commit pushed without a pull request adds a plain patch bump. Add
+# [skip release] to the commit message to skip the tag and the release.
+#
+# The tag is created with the GHA_RELEASE_TOKEN secret (a personal access
+# token); a tag made with the built-in GITHUB_TOKEN would start nothing.
+
+on:
+  push:
+    branches:
+      - dev
+  # Escape hatch: re-run the release chain for the current dev head after a
+  # failed run. Dispatches from other branches do nothing (see the `if:` of
+  # the check job below).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancel a release half way, between the tag and the release:
+# queue the next push behind it instead.
+concurrency:
+  group: ci-main-dev
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Build & smoke check
+    if: ${{ github.ref == 'refs/heads/dev' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: make check
+        run: make check
+
+  determine_version:
+    name: Detect version bump
+    needs:
+      - check
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: vinitu-net/github-workflows/.github/workflows/workflow-determine-version-bump.yml@v1.1.0
+    with:
+      target-branch: dev
+      major-branch-prefixes: |
+        major/
+      minor-branch-prefixes: |
+        feature/
+        features/
+      patch-branch-prefixes: |
+        fix/
+        fixes/
+      default: patch
+
+  calculate_tag:
+    name: Compute next tag
+    needs:
+      - determine_version
+    permissions:
+      contents: read
+    uses: vinitu-net/github-workflows/.github/workflows/workflow-compute-next-tag.yml@v1.1.0
+    with:
+      version-bump: ${{ needs.determine_version.outputs['version-bump'] }}
+
+  create_tag:
+    name: Create git tag
+    needs:
+      - calculate_tag
+    permissions:
+      contents: write
+    uses: vinitu-net/github-workflows/.github/workflows/workflow-create-tag.yml@v1.1.0
+    with:
+      sha: ${{ github.sha }}
+      next-tag: ${{ needs.calculate_tag.outputs['new-tag'] }}
+      previous-tag: ${{ needs.calculate_tag.outputs['previous-tag'] }}
+    secrets:
+      gh_token: ${{ secrets.GHA_RELEASE_TOKEN }}
+
+  create_release:
+    name: Publish release
+    needs:
+      - create_tag
+    if: ${{ needs.create_tag.outputs.created == 'true' }}
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: vinitu-net/github-workflows/.github/workflows/workflow-create-release.yml@v1.1.0
+    with:
+      tag-name: ${{ needs.create_tag.outputs['new-tag'] }}
+      previous-tag: ${{ needs.create_tag.outputs['previous-tag'] }}
+      merged-prs: "[]"
+ 
