@@ -1,0 +1,402 @@
+import Foundation
+@testable import VoiceQuestionsCore
+
+/// A framework-free test runner. The Command Line Tools toolchain on the build
+/// Macs does not ship the XCTest module, and the bundled Swift Testing macro
+/// plugin fails to load without a full Xcode, so the tests run from a plain
+/// executable. `make check` invokes it; a nonzero exit fails the check.
+
+final class Harness {
+    nonisolated(unsafe) static var checks = 0
+    nonisolated(unsafe) static var failures = 0
+
+    static func check(_ condition: @autoclosure () -> Bool, _ why: @autoclosure () -> String,
+                      file: StaticString = #filePath, line: UInt = #line) {
+        checks += 1
+        if !condition() {
+            failures += 1
+            print("FAIL \(file):\(line) — \(why())")
+        }
+    }
+
+    static func summary(_ name: String) throws {
+        guard failures == 0 else {
+            print("voice-questions \(name): \(checks) checks, \(failures) failures")
+            throw ExitCode.failure
+        }
+        print("voice-questions \(name): \(checks) checks, 0 failures")
+    }
+}
+
+struct ExitCode: Error {
+    static let failure = ExitCode()
+}
+
+func makeTempDirectory() -> URL {
+    let base = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vq-tests-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    return base
+}
+
+// MARK: - Validation fixtures
+
+let limits = InputLimits(
+    maxInputBytes: 512_000, minQuestions: 1, maxQuestions: 5,
+    maxIDBytes: 100, maxPromptBytes: 200, maxContextBytes: 100,
+    maxChoicesPerQuestion: 3, maxChoiceIDBytes: 40, maxChoiceLabelBytes: 50,
+    maxSourceRefBytes: 100)
+
+let sessionID = UUID(uuidString: "3b9e2668-7706-43c9-bf45-158457ec3456")!
+
+func makeInput(_ questions: [Question]) -> SessionInput {
+    SessionInput(schemaVersion: 1, sessionID: sessionID, locale: "ru-RU", questions: questions)
+}
+
+func makeQuestion(
+    id: String = "q1", prompt: String = "Вопрос?",
+    context: String? = nil, choices: [QuestionChoice]? = nil, sourceRef: String? = nil
+) -> Question {
+    Question(id: id, prompt: prompt, context: context, choices: choices, sourceRef: sourceRef)
+}
+
+func expectError(_ expected: ValidationError, _ input: SessionInput, _ why: String) {
+    do {
+        try validateSessionInput(input, limits: limits)
+        Harness.check(false, "\(why): expected \(expected), but input validated")
+    } catch let error as ValidationError {
+        Harness.check(error == expected, "\(why): expected \(expected), got \(error)")
+    } catch {
+        Harness.check(false, "\(why): unexpected error \(error)")
+    }
+}
+
+// MARK: - Validation tests
+
+func testValidInputPasses() {
+    do {
+        try validateSessionInput(
+            makeInput([
+                makeQuestion(
+                    context: "контекст",
+                    choices: [QuestionChoice(id: "a", label: "Первый")],
+                    sourceRef: "example:schedule"),
+            ]), limits: limits)
+        Harness.check(true, "")
+    } catch {
+        Harness.check(false, "valid input rejected: \(error)")
+    }
+}
+
+func testRejectsUnsupportedSchemaVersion() {
+    var invalid = makeInput([makeQuestion()])
+    invalid.schemaVersion = 2
+    expectError(.unsupportedSchemaVersion(2), invalid, "stale schema")
+}
+
+func testRejectsUnsupportedLocale() {
+    var invalid = makeInput([makeQuestion()])
+    invalid.locale = "en-US"
+    expectError(.unsupportedLocale("en-US"), invalid, "wrong locale")
+}
+
+func testRejectsEmptyQuestions() {
+    expectError(.noQuestions, makeInput([]), "no questions")
+}
+
+func testRejectsTooManyQuestions() {
+    let many = (1...6).map { makeQuestion(id: "q\($0)") }
+    expectError(.tooManyQuestions(actual: 6, limit: 5), makeInput(many), "too many questions")
+}
+
+func testRejectsDuplicateQuestionIDs() {
+    expectError(.duplicateQuestionID("q1"), makeInput([makeQuestion(), makeQuestion()]), "dup id")
+}
+
+func testRejectsEmptyIDsAndPrompts() {
+    expectError(.emptyQuestionID, makeInput([makeQuestion(id: "   ")]), "blank id")
+    expectError(.emptyPrompt, makeInput([makeQuestion(id: "q1", prompt: "")]), "blank prompt")
+}
+
+func testRejectsLimitExceededFields() {
+    let longID = String(repeating: "и", count: 101)
+    expectError(
+        .limitExceeded(field: "id", actualBytes: longID.utf8.count, limitBytes: 100),
+        makeInput([makeQuestion(id: longID)]), "long id")
+
+    let longPrompt = String(repeating: "п", count: 201)
+    expectError(
+        .limitExceeded(field: "prompt", actualBytes: longPrompt.utf8.count, limitBytes: 200),
+        makeInput([makeQuestion(prompt: longPrompt)]), "long prompt")
+
+    expectError(
+        .limitExceeded(field: "context", actualBytes: String(repeating: "к", count: 101).utf8.count, limitBytes: 100),
+        makeInput([makeQuestion(context: String(repeating: "к", count: 101))]), "long context")
+
+    expectError(
+        .limitExceeded(field: "source_ref", actualBytes: 101, limitBytes: 100),
+        makeInput([makeQuestion(sourceRef: String(repeating: "s", count: 101))]), "long ref")
+}
+
+func testRejectsChoiceProblems() {
+    let four = (1...4).map { QuestionChoice(id: "c\($0)", label: "\($0)") }
+    expectError(
+        .tooManyChoices(questionID: "q1", actual: 4, limit: 3),
+        makeInput([makeQuestion(choices: four)]), "too many choices")
+
+    expectError(
+        .invalidChoice(questionID: "q1", reason: "an id is empty or too long"),
+        makeInput([makeQuestion(choices: [QuestionChoice(id: "  ", label: "Первый")])]),
+        "blank choice id")
+
+    expectError(
+        .invalidChoice(questionID: "q1", reason: "a label is empty or too long"),
+        makeInput([makeQuestion(
+            choices: [QuestionChoice(id: "a", label: String(repeating: "п", count: 51))])]),
+        "long choice label")
+
+    expectError(
+        .duplicateChoiceID(questionID: "q1", choiceID: "a"),
+        makeInput([makeQuestion(choices: [
+            QuestionChoice(id: "a", label: "Первый"), QuestionChoice(id: "a", label: "Второй"),
+        ])]), "dup choice id")
+}
+
+func testLoadFromDisk() throws {
+    let temp = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let url = temp.appendingPathComponent("questions.json")
+    try JSONEncoder().encode(makeInput([makeQuestion()])).write(to: url)
+
+    do { _ = try loadSessionInput(from: url, limits: limits); Harness.check(true, "") }
+    catch { Harness.check(false, "valid file rejected: \(error)") }
+
+    try Data("{}".utf8).write(to: url)
+    do {
+        _ = try loadSessionInput(from: url, limits: limits)
+        Harness.check(false, "empty object accepted as session input")
+    } catch let error as ValidationError {
+        guard case .malformedJSON = error else {
+            Harness.check(false, "expected malformedJSON, got \(error)")
+            return
+        }
+        Harness.check(true, "")
+    } catch { Harness.check(false, "unexpected \(error)") }
+
+    try Data("not json at all".utf8).write(to: url)
+    do {
+        _ = try loadSessionInput(from: url, limits: limits)
+        Harness.check(false, "garbage accepted as session input")
+    } catch let error as ValidationError {
+        guard case .malformedJSON = error else {
+            Harness.check(false, "expected malformedJSON, got \(error)")
+            return
+        }
+        Harness.check(true, "")
+    } catch { Harness.check(false, "unexpected \(error)") }
+
+    var oversized = makeInput([makeQuestion()])
+    oversized.questions = (1...5).map {
+        makeQuestion(id: "q\($0)", prompt: String(repeating: "п", count: 200))
+    }
+    var bigData = try JSONEncoder().encode(oversized)
+    bigData.append(Data(repeating: UInt8(32), count: 512_001 - bigData.count))
+    try bigData.write(to: url)
+    do {
+        _ = try loadSessionInput(from: url, limits: limits)
+        Harness.check(false, "oversized file accepted")
+    } catch let error as ValidationError {
+        Harness.check(
+            error == .tooLarge(actualBytes: 512_001, limitBytes: 512_000),
+            "expected tooLarge, got \(error)")
+    } catch { Harness.check(false, "unexpected \(error)") }
+}
+
+// MARK: - Result binding tests
+
+func testResultBinding() throws {
+    let batch = makeInput([makeQuestion(), makeQuestion(id: "q2")])
+    let answered = ResultItem(question: makeQuestion(), answerState: .answered, answerText: "Ответ")
+    let skipped = ResultItem(question: makeQuestion(id: "q2"), answerState: .skipped, answerText: nil)
+
+    var result = SessionResult(
+        schemaVersion: 1, sessionID: sessionID, status: .submitted, items: [answered, skipped])
+
+    do { try validateSessionResult(result, against: batch); Harness.check(true, "") }
+    catch { Harness.check(false, "happy path failed: \(error)") }
+
+    func expectFailure(_ why: String) {
+        do {
+            try validateSessionResult(result, against: batch)
+            Harness.check(false, "\(why): expected failure, got a valid result")
+        } catch { Harness.check(true, "") }
+    }
+
+    result.schemaVersion = 2
+    expectFailure("stale schema")
+    result.schemaVersion = 1
+
+    result.sessionID = UUID()
+    expectFailure("session mismatch")
+    result.sessionID = sessionID
+
+    result.items = [skipped, answered]
+    expectFailure("wrong order")
+
+    result.items = [ResultItem(question: makeQuestion(), answerState: .answered, answerText: nil), skipped]
+    expectFailure("answered without text")
+
+    result.items = [ResultItem(question: makeQuestion(), answerState: .answered, answerText: " "), skipped]
+    expectFailure("answered with blank text")
+
+    result.items = [
+        answered,
+        ResultItem(question: makeQuestion(id: "q2"), answerState: .skipped, answerText: "лишний"),
+    ]
+    expectFailure("skipped with text")
+
+    result.items = [answered]
+    expectFailure("count mismatch")
+}
+
+// MARK: - Store tests
+
+func testStoreLifecycle() throws {
+    let temp = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let store = SessionStore(root: temp)
+
+    let input = makeInput([
+        makeQuestion(context: "контекст", sourceRef: "example:one"),
+        makeQuestion(id: "q2"),
+    ])
+    let inputPath = temp.appendingPathComponent("in.json").path
+    let outputPath = temp.appendingPathComponent("out").appendingPathComponent("answers.json").path
+
+    let record = try store.createSession(
+        input: input, inputPath: inputPath, outputPath: outputPath)
+    Harness.check(record.state == .waiting, "new session starts waiting")
+    Harness.check(store.sessionExists(sessionID), "session exists after create")
+    Harness.check(
+        record.outputPath == outputPath && record.inputPath == inputPath,
+        "output and input paths are kept")
+
+    // duplicate create refuses
+    do {
+        _ = try store.createSession(
+            input: input, inputPath: inputPath, outputPath: outputPath)
+        Harness.check(false, "duplicate session accepted")
+    } catch let error as SessionError {
+        Harness.check(error == SessionError.sessionAlreadyExists(sessionID.uuidString),
+                      "expected sessionAlreadyExists, got \(error)")
+    }
+
+    // files are user-only
+    let attrs = try FileManager.default.attributesOfItem(atPath: store.sessionDirectory(sessionID).path)
+    Harness.check(
+        (attrs[.posixPermissions] as? Int) == 0o700, "session directory is 0700: \(String(attrs[.posixPermissions] as? Int ?? -1, radix: 8))")
+
+    // drafting round trip
+    var draft = try store.loadDraft(sessionID)
+    draft.entries[makeQuestion().id] = DraftEntry(state: .draft, text: "черновик", updatedAtUnix: 1)
+    try store.saveDraft(draft)
+    let reloaded = try store.loadDraft(sessionID)
+    Harness.check(reloaded.entries[makeQuestion().id]?.text == "черновик", "draft text persisted")
+
+    // a result bound to another session rejects at commit
+    let wrong = SessionResult(
+        schemaVersion: 1, sessionID: UUID(), status: .submitted,
+        items: [ResultItem(question: makeQuestion(), answerState: .skipped, answerText: nil)])
+    do {
+        try store.commitResult(wrong)
+        Harness.check(false, "mismatched result committed")
+    } catch { Harness.check(true, "") }
+
+    // correct result commits and completes the session
+    let good = SessionResult(
+        schemaVersion: 1, sessionID: sessionID, status: .partial,
+        items: [
+            ResultItem(question: makeQuestion(), answerState: .answered, answerText: "Ответ один"),
+            ResultItem(question: makeQuestion(id: "q2"), answerState: .unanswered, answerText: nil),
+        ])
+    try store.commitResult(good)
+    let finished = try store.loadRecord(sessionID)
+    Harness.check(finished.state == .complete && finished.resultStatus == .partial,
+                  "session completes with partial status")
+
+    // double commit refuses
+    do {
+        try store.commitResult(good)
+        Harness.check(false, "second commit accepted")
+    } catch let error as SessionError {
+        Harness.check(error == .notTheWriter(sessionID.uuidString), "expected notTheWriter, got \(error)")
+    }
+
+    // export validates binding and refuses an existing destination
+    let destination = URL(fileURLWithPath: outputPath)
+    try? FileManager.default.removeItem(at: destination)
+    let exported = try store.exportResult(of: finished, to: destination)
+    Harness.check(exported.status == .partial && exported.items.count == 2, "exported result matches")
+    let decoded = try JSONDecoder().decode(
+        SessionResult.self, from: Data(contentsOf: destination))
+    Harness.check(decoded == exported, "exported file decodes to the same result")
+    do {
+        _ = try store.exportResult(of: finished, to: destination)
+        Harness.check(false, "second export accepted over existing output")
+    } catch let error as SessionError {
+        Harness.check(error == .outputExists(outputPath), "expected outputExists, got \(error)")
+    }
+}
+
+func testLocks() throws {
+    let temp = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let lock = SessionLock(fileURL: temp.appendingPathComponent("wait.lock"))
+
+    try lock.acquire()
+    // a lock held by this process is live, so a second acquire refuses
+    do {
+        try lock.acquire()
+        Harness.check(false, "second acquire accepted")
+    } catch let error as SessionError {
+        Harness.check(error == .sessionBusy("wait.lock", pid: ProcessInfo.processInfo.processIdentifier),
+                      "expected sessionBusy, got \(error)")
+    }
+    Harness.check(lock.releaseIfMine(), "releasing own lock succeeds")
+    Harness.check(lock.liveHolder() == nil, "no holder after release")
+    // foreign lock file
+    try Data("999999999\n".utf8).write(to: lock.fileURL)
+    Harness.check(lock.liveHolder() == nil, "dead pid yields no live holder")
+    Harness.check(!lock.releaseIfMine(), "cannot release a foreign lock")
+}
+
+// MARK: - entry point
+
+let tests: [() throws -> Void] = [
+    testValidInputPasses,
+    testRejectsUnsupportedSchemaVersion,
+    testRejectsUnsupportedLocale,
+    testRejectsEmptyQuestions,
+    testRejectsTooManyQuestions,
+    testRejectsDuplicateQuestionIDs,
+    testRejectsEmptyIDsAndPrompts,
+    testRejectsLimitExceededFields,
+    testRejectsChoiceProblems,
+    testLoadFromDisk,
+    testResultBinding,
+    testStoreLifecycle,
+    testLocks,
+]
+
+do {
+    for test in tests {
+        do { try test() } catch let error {
+            Harness.failures += 1
+            print("FAIL test threw: \(error)")
+            Harness.checks += 1
+        }
+    }
+    try Harness.summary("core tests")
+} catch {
+    exit(1)
+}

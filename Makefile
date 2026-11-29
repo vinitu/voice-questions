@@ -32,6 +32,7 @@ test: build
 		version="$$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"; \
 		"$$cli" --help | grep -F 'Usage: voice-questions'; \
 		test "$$("$$cli" --version)" = "voice-questions $$version"; \
+	$(SWIFT) run VoiceQuestionsTestRunner; \
 		exit_code=0; "$$cli" unknown >/dev/null 2>&1 || exit_code=$$?; \
 		test "$$exit_code" -eq 64
 
