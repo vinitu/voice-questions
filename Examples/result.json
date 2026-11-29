@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "session_id": "3b9e2668-7706-43c9-bf45-158457ec3456",
+  "status": "partial",
+  "items": [
+    {
+      "question": {
+        "id": "meeting-day",
+        "prompt": "На какой день назначить пробную встречу?",
+        "context": "В учебном расписании есть два свободных дня.",
+        "choices": [
+          {"id": "wed", "label": "Среда"},
+          {"id": "thu", "label": "Четверг"}
+        ],
+        "source_ref": "example:training-schedule"
+      },
+      "answer_state": "answered",
+      "answer_text": "В четверг после обеда."
+    },
+    {
+      "question": {
+        "id": "reminder",
+        "prompt": "Нужно ли напоминание за день до встречи?"
+      },
+      "answer_state": "unanswered",
+      "answer_text": null
+    }
+  ]
+}

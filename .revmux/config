@@ -1,0 +1,4 @@
+# Use Claude Code and Codex for focused review of small changes.
+profile = focused
+codex-sandbox = read-only
+tasks-dir = ./.revmux/tasks

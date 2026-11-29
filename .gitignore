@@ -1,0 +1,5 @@
+/.build/
+/.swiftpm/
+/dist/
+/.revmux/tasks/
+.DS_Store
