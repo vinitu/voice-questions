@@ -184,6 +184,14 @@ public struct SessionStore: Sendable, Equatable {
         }
     }
 
+    /// Removes a session that has never been opened by the app and holds no
+    /// user content (no accepted answers, no draft). Used when the launcher
+    /// fails to open the app so a retry does not hit a dead session id.
+    public func removeWaitingSession(_ id: UUID) {
+        guard let record = try? loadRecord(id), record.state == .waiting else { return }
+        try? FileManager.default.removeItem(at: sessionDirectory(id))
+    }
+
     public func updateRecord(_ record: SessionRecord) throws {
         var updated = record
         updated.updatedAtUnix = Date().timeIntervalSince1970
