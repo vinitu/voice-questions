@@ -1,9 +1,10 @@
 import SwiftUI
 import VoiceQuestionsCore
 
-/// The typed interview window: ordered questions, an editable transcript per
-/// question, explicit accept/skip, a review screen before submission, and an
-/// explicit discard. Speech controls arrive after the prototype gate.
+/// The typed and voice interview window: ordered questions, an editable
+/// transcript per question, device selection with a level meter, one primary
+/// action per phase, a review screen before submission, and an explicit
+/// discard.
 struct InterviewView: View {
     @ObservedObject var model: SessionViewModel
 
@@ -49,47 +50,94 @@ private struct InterviewContentView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text("Вопрос \(model.activeIndex + 1) из \(model.questions.count)")
+            Text(showingReview ? "Обзор всех вопросов" : "Вопрос \(model.activeIndex + 1) из \(model.questions.count)")
                 .font(.headline)
             Spacer()
-            ProgressView(value: Double(model.answeredCount + model.skippedCount),
-                         total: Double(model.questions.count))
-                .frame(width: 180)
-            Text("\(model.answeredCount + model.skippedCount)/\(model.questions.count)")
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            deviceControls
+            if !showingReview {
+                ProgressView(value: Double(model.answeredCount + model.skippedCount),
+                             total: Double(max(model.questions.count, 1)))
+                    .frame(width: 140)
+                Text("\(model.answeredCount + model.skippedCount)/\(model.questions.count)")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
         }
         .padding()
+    }
+
+    private var showingReview: Bool { model.showReview }
+
+    private var deviceControls: some View {
+        Group {
+            if let speech = model.speech {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.fill")
+                        .foregroundStyle(speech.phase.isBusy ? Color.red : Color.secondary)
+                    MeterBar(level: speech.meterLevel)
+                        .frame(width: 54, height: 6)
+                    Picker("Микрофон", selection: Binding(
+                        get: { speech.selectedDeviceUID ?? "" },
+                        set: { speech.select(deviceUID: $0) })) {
+                        ForEach(speech.devices) { device in
+                            Text(device.isDefault ? "\(device.name) · системный" : device.name)
+                                .tag(device.uid)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 230)
+                    .disabled(speech.phase.isBusy)
+                }
+            }
+        }
     }
 
     private var footer: some View {
         HStack {
             if let message = model.errorMessage {
-                Text(message).foregroundStyle(.red).lineLimit(1).truncationMode(.tail)
+                Text(message).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
             Spacer()
-            Button("Отказаться от сессии", role: .destructive) {
-                presentationConfirmed = true
-            }
-            .confirmationDialog(
-                "Удалить сессию вместе с черновиком?",
-                isPresented: $presentationConfirmed) {
-                Button("Удалить сессию", role: .destructive) { model.discard() }
-                Button("Продолжить отвечать", role: .cancel) {}
-            } message: {
-                Text("Ждущий агент не получит результат.")
+            if !showingReview {
+                Button("Отказаться от сессии", role: .destructive) {
+                    presentationConfirmed = true
+                }
+                .confirmationDialog(
+                    "Удалить сессию вместе с черновиком?",
+                    isPresented: Binding(get: { presentationConfirmed },
+                                         set: { presentationConfirmed = $0 })) {
+                    Button("Удалить сессию", role: .destructive) { model.discard() }
+                    Button("Продолжить отвечать", role: .cancel) {}
+                } message: {
+                    Text("Ждущий агент не получит результат.")
+                }
             }
             Button(model.showReview ? "Вернуться к ответам" : "Обзор и отправка") {
                 withAnimation { model.showReview.toggle() }
             }
             .keyboardShortcut(.return, modifiers: [.command])
             .buttonStyle(.borderedProminent)
-            .disabled(model.phase != .interviewing || model.showReview == false && model.currentQuestion == nil)
         }
         .padding()
     }
 
     @State private var presentationConfirmed = false
+}
+
+/// Live input level, kept tiny so it fits the toolbar.
+struct MeterBar: View {
+    let level: Double
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().foregroundStyle(.quaternary)
+                Capsule()
+                    .foregroundStyle(level > 0.92 ? Color.orange : Color.green)
+                    .frame(width: max(4, geometry.size.width * level))
+            }
+        }
+    }
 }
 
 private struct QuestionEditorView: View {
@@ -117,7 +165,6 @@ private struct QuestionEditorView: View {
                                 ? Color.green : Color.secondary)
                     Text(question.prompt)
                         .lineLimit(2)
-                    if index == model.activeIndex { Spacer() }
                 }
                 .tag(index)
             }
@@ -132,23 +179,31 @@ private struct QuestionEditorView: View {
                     let progress = model.progress[question.id] ?? .unanswered
 
                     stateBadge(progress)
-
                     Text(question.prompt)
                         .font(.title3.weight(.semibold))
                     if let context = question.context, !context.isEmpty {
-                        Text(context).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(context).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if let choices = question.choices, !choices.isEmpty {
                         Text("Варианты:").font(.callout.weight(.medium))
-                        FlexibleChoiceRow(choices: choices) { model.editDraft($0.label) }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(choices, id: \.id) { choice in
+                                    Button(choice.label) { model.editDraft(choice.label) }
+                                        .buttonStyle(.bordered)
+                                }
+                            }
+                        }
                     }
+
+                    speechControls(question: question, progress: progress)
 
                     TextEditor(text: Binding(
                         get: { model.texts[question.id] ?? "" },
                         set: { model.editDraft($0) }))
                     .frame(minHeight: 120, maxHeight: 200)
-                    .font(.body.monospaced(false))
                     .focused($editorFocused)
                     .disabled(progress == .answered || progress == .skipped)
 
@@ -163,7 +218,9 @@ private struct QuestionEditorView: View {
                         }
                         .keyboardShortcut(.return, modifiers: [.command])
                         .buttonStyle(.borderedProminent)
-                        .disabled(text(of: question).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(
+                            (model.texts[question.id] ?? "")
+                                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
                     HStack(spacing: 10) {
@@ -181,30 +238,99 @@ private struct QuestionEditorView: View {
         .onAppear { editorFocused = true }
     }
 
-    private func text(of question: Question) -> String { model.texts[question.id] ?? "" }
+    @ViewBuilder
+    private func speechControls(question: Question, progress: QuestionProgress) -> some View {
+        if let speech = model.speech {
+            let answered = progress == .answered || progress == .skipped
+            HStack(spacing: 10) {
+                phaseButton(question: question, progress: progress)
+                statusLabel(phase: speech.phase)
+                overflowMenu(question: question, progress: progress)
+            }
+            if case .failed(let reason) = speech.phase {
+                Text(reason).font(.callout).foregroundStyle(.red)
+            }
+            if answered {
+                Text("Ответ принят: новая запись не заменит его, пока снова не нажмёшь «Переписать».")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func phaseButton(
+        question: Question, progress: QuestionProgress
+    ) -> some View {
+        if let speech = model.speech {
+            switch speech.phase {
+            case .recording:
+                Button {
+                    model.stopVoiceRecording()
+                } label: {
+                    Label("Стоп", systemImage: "stop.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+            case .transcribing:
+                ProgressView()
+                    .controlSize(.small)
+            default:
+                Button {
+                    if progress == .answered || progress == .skipped {
+                        model.reopenCurrent()
+                    }
+                    model.prepareVoiceRecording(questionID: question.id)
+                } label: {
+                    Label("Записать", systemImage: "mic.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(progress == .skipped)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func statusLabel(phase: SpeechPhase) -> some View {
+        switch phase {
+        case .idle:
+            Text("Голосом или текстом.").font(.callout).foregroundStyle(.secondary)
+        case .recording(let elapsed):
+            Text("Запись… \(elapsed) c").font(.callout)
+                .foregroundStyle(.red).monospacedDigit()
+        case .transcribing:
+            Text("Распознаём…").font(.callout).foregroundStyle(.secondary)
+        case .done(let engine):
+            Text("Готово (\(engine)): проверь текст и прими.").font(.callout)
+                .foregroundStyle(.green)
+        case .failed:
+            Text("").font(.callout)
+        }
+    }
+
+    private func overflowMenu(
+        question: Question, progress: QuestionProgress
+    ) -> some View {
+        Menu {
+            Button("Воспроизвести запись") { model.playRecording(questionID: question.id) }
+                .disabled(model.audioFileURL(for: question.id) == nil)
+            Button("Перезаписать") {
+                if progress == .answered { model.reopenCurrent() }
+                model.prepareVoiceRecording(questionID: question.id)
+            }
+            Divider()
+            Button("Пропустить вопрос") { model.skipCurrent() }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.button)
+        .fixedSize()
+    }
 
     private func stateBadge(_ progress: QuestionProgress) -> some View {
         Label(progress.label, systemImage: progress.symbol)
             .foregroundStyle(progress == .answered ? Color.green : Color.secondary)
             .font(.callout.weight(.medium))
             .padding(.vertical, 2)
-    }
-}
-
-/// Choice buttons wrap into rows instead of forcing one column.
-private struct FlexibleChoiceRow: View {
-    let choices: [QuestionChoice]
-    let onPick: (QuestionChoice) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(choices, id: \.id) { choice in
-                    Button(choice.label) { onPick(choice) }
-                        .buttonStyle(.bordered)
-                }
-            }
-        }
     }
 }
 
@@ -252,7 +378,7 @@ private struct ReviewListView: View {
                 .buttonStyle(.borderedProminent)
                 .confirmationDialog(
                     "Отправить частично?",
-                    isPresented: $confirmPartial) {
+                    isPresented: Binding(get: { confirmPartial }, set: { confirmPartial = $0 })) {
                     Button("Отправить \(model.outstandingCount) вопрос(ов) как unanswered") {
                         model.submit()
                     }
@@ -273,7 +399,8 @@ private struct ReviewListView: View {
 
     private func answerPreview(_ question: Question, _ progress: QuestionProgress) -> String {
         switch progress {
-        case .answered: return (model.texts[question.id] ?? "").isEmpty ? "—" : model.texts[question.id]!
+        case .answered: return (model.texts[question.id] ?? "").isEmpty
+            ? "—" : model.texts[question.id]!
         case .skipped: return "Пользователь пропустил этот вопрос."
         case .draft: return "Черновик: \(model.texts[question.id] ?? "")"
         case .unanswered: return "Нет черновика."

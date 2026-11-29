@@ -475,7 +475,7 @@ switch arguments.first {
 case nil, "--help", "-h":
     print(usage)
 case "--version":
-    print("voice-questions 0.3.0")
+    print("voice-questions 0.4.0")
 case "run":
     runCommand(Array(arguments.dropFirst()))
 case "resume":

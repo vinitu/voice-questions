@@ -100,17 +100,23 @@ public struct DraftEntry: Codable, Equatable, Sendable {
     public var state: DraftEntryState
     public var text: String?
     public var updatedAtUnix: Double
+    /// File name (inside the session directory) of the latest local audio
+    /// recording for playback and draft recovery; removed on submit/discard.
+    public var audioFile: String?
 
-    public init(state: DraftEntryState, text: String?, updatedAtUnix: Double) {
+    public init(state: DraftEntryState, text: String?, updatedAtUnix: Double,
+                audioFile: String? = nil) {
         self.state = state
         self.text = text
         self.updatedAtUnix = updatedAtUnix
+        self.audioFile = audioFile
     }
 
     private enum CodingKeys: String, CodingKey {
         case state
         case text
         case updatedAtUnix = "updated_at_unix"
+        case audioFile = "audio_file"
     }
 }
 
@@ -120,17 +126,23 @@ public struct SessionDraft: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var sessionID: UUID
     public var entries: [String: DraftEntry]
+    /// Input device uid chosen in the toolbar; kept across resumes while the
+    /// device is still available. nil = system default.
+    public var inputDeviceUID: String?
 
-    public init(sessionID: UUID, entries: [String: DraftEntry] = [:]) {
+    public init(sessionID: UUID, entries: [String: DraftEntry] = [:],
+                inputDeviceUID: String? = nil) {
         self.schemaVersion = exchangeSchemaVersion
         self.sessionID = sessionID
         self.entries = entries
+        self.inputDeviceUID = inputDeviceUID
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case sessionID = "session_id"
         case entries
+        case inputDeviceUID = "input_device_uid"
     }
 }
 

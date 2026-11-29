@@ -2,7 +2,7 @@
 
 Voice Questions is a native macOS project for answering a batch of an agent's questions in Russian. The planned app uses the local microphone and on-device speech recognition. It returns answers to the agent after the user reviews and submits them.
 
-The typed interview pipeline is implemented: the CLI validates a question batch, opens the SwiftUI app with the prepared session, and returns the reviewed answers only after explicit submission. The app, session protocol, and agent integration are specified in [Requirements](docs/requirements.md). The build sequence is in the [Implementation Plan](docs/implementation-plan.md).
+The typed and voice interview pipeline is implemented: the CLI validates a question batch, opens the SwiftUI app with the prepared session, and returns the reviewed answers only after explicit submission. The app, session protocol, and agent integration are specified in [Requirements](docs/requirements.md). The build sequence is in the [Implementation Plan](docs/implementation-plan.md).
 
 ## Build and Run
 
@@ -48,7 +48,11 @@ Sessions live in `~/Library/Application Support/VoiceQuestions/sessions/<uuid>/`
 
 ## Speech
 
-Microphone capture, input device selection, `SpeechAnalyzer`/`DictationTranscriber` transcription for `ru-RU`, and playback arrive after the prototype gate in the implementation plan. Typed answers work today and keep the same exchange contract.
+The interview supports voice answers alongside typing. The header toolbar hosts the named input-device picker (with the system default marked) and a level meter. Per question there is one primary action per phase — «Записать» → «Стоп» → accepting the edited transcript and moving on — plus an overflow menu for playback, re-recording and skipping.
+
+The primary engine is `SpeechAnalyzer` + `DictationTranscriber` (`longDictation`, `ru-RU`, on-device); Russian dictation assets must be enabled once per Mac (Системные настройки → Клавиатура → Диктовка). When the dictation pipeline yields nothing, the recorded file is transcribed through `SFSpeechRecognizer` with `requiresOnDeviceRecognition` as the documented fallback. Measurements are recorded in [docs/prototype-evidence.md](docs/prototype-evidence.md).
+
+Every capture is bound to its question; a late or repeated result never replaces an accepted answer until it is reopened. Failed or silent captures keep accepted answers and offer typing, re-recording or skipping. Audio for playback is kept per question in the session directory and is removed on submit or discard. Draft text is cleaned from dictation-command markup before review and export.
 
 ## Review
 

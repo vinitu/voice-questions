@@ -370,6 +370,37 @@ func testLocks() throws {
     Harness.check(!lock.releaseIfMine(), "cannot release a foreign lock")
 }
 
+
+// MARK: - transcript cleaner and device resolution tests
+
+func testTranscriptCleaner() {
+    Harness.check(TranscriptCleaner.clean("Пробную встречу назначь на понедельник {\n}")
+        == "Пробную встречу назначь на понедельник", "dictation markup stripped")
+    Harness.check(TranscriptCleaner.clean("ответ  {\n}") == "ответ", "markup after text")
+    Harness.check(TranscriptCleaner.clean("  a\n\nb\tc ") == "a b c", "whitespace collapsed")
+    Harness.check(TranscriptCleaner.clean("") == "", "empty stays empty")
+    Harness.check(TranscriptCleaner.clean("{}") == "", "pure markup becomes empty")
+    Harness.check(TranscriptCleaner.clean("Иван Петрович") == "Иван Петрович", "clean text unchanged")
+}
+
+func testDeviceResolution() {
+    let devices = [
+        (uid: "webcam", name: "Insta360 Link 2 Pro", isDefault: false),
+        (uid: "satechi", name: "Satechi Headphone Stand", isDefault: true),
+    ]
+    Harness.check(resolveDeviceUID(stored: "satechi", availableDevices: devices)?.uid
+        == "satechi", "stored device wins while available")
+    Harness.check(resolveDeviceUID(stored: "ghost", availableDevices: devices)?.uid
+        == "satechi", "missing stored device falls back to the system default")
+    Harness.check(resolveDeviceUID(stored: nil, availableDevices: devices)?.uid
+        == "satechi", "no stored device falls back to the system default")
+    let withoutDefault = [(uid: "webcam", name: "Insta360", isDefault: false)]
+    Harness.check(resolveDeviceUID(stored: "ghost", availableDevices: withoutDefault)?.uid
+        == "webcam", "fallback lands on the first listed device")
+    Harness.check(resolveDeviceUID(stored: nil, availableDevices: []) == nil,
+                  "no devices resolve to nothing")
+}
+
 // MARK: - entry point
 
 let tests: [() throws -> Void] = [
@@ -386,6 +417,8 @@ let tests: [() throws -> Void] = [
     testResultBinding,
     testStoreLifecycle,
     testLocks,
+    testTranscriptCleaner,
+    testDeviceResolution,
 ]
 
 do {

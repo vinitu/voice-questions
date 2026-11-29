@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 import VoiceQuestionsCore
 
@@ -46,6 +47,10 @@ final class SessionViewModel: ObservableObject {
     @Published var phase: Phase = .loading
     @Published var showReview = false
     @Published var errorMessage: String?
+    /// Speech capture for this session; created in prepare before first use.
+    @Published var speech: SpeechCaptureController?
+    /// Latest local audio file name per question (inside session/audio).
+    @Published var audioFileNames: [String: String] = [:]
 
     enum Phase: Equatable {
         case loading
@@ -86,6 +91,21 @@ final class SessionViewModel: ObservableObject {
             try store.updateRecord(opened)
 
             self.sessionID = id
+
+            let controller = SpeechCaptureController(store: store, sessionID: id)
+            controller.persistedDeviceUID = draft.inputDeviceUID
+            controller.refreshDevices()
+            controller.onTranscript = { [weak self] questionID, rawText, engine in
+                self?.applyTranscript(
+                    questionID: questionID, rawText: rawText, engine: engine)
+            }
+            for question in input!.questions {
+                if let fileName = draft.entries[question.id]?.audioFile {
+                    audioFileNames[question.id] = fileName
+                }
+            }
+
+            speech = controller
             phase = .interviewing
         } catch let error as SessionError {
             phase = .failed(String(describing: error))
@@ -118,6 +138,21 @@ final class SessionViewModel: ObservableObject {
         moveNext()
     }
 
+    /// Re-record: the current question is reopened from a transcript flow.
+    func prepareVoiceRecording(questionID: String) {
+        guard speech?.canRecord == true else { return }
+        speech?.startRecording(questionID: questionID)
+    }
+
+    func stopVoiceRecording() {
+        guard let phase = speech?.phase, case .recording = phase else { return }
+        speech?.stopRecording()
+    }
+
+    func discardRecording() {
+        speech?.cancelRecording()
+    }
+
     func skipCurrent() {
         guard let question = currentQuestion else { return }
         progress[question.id] = .skipped
@@ -146,15 +181,50 @@ final class SessionViewModel: ObservableObject {
         showReview = false
     }
 
+    /// Applies a late-arriving transcript only while its question is still
+    /// unanswered or in draft; an accepted or skipped answer is never replaced
+    /// by a new recording until the user reopens it.
+    private func applyTranscript(questionID: String, rawText: String, engine: String) {
+        let cleaned = TranscriptCleaner.clean(rawText)
+        guard let currentProgress = self.progress[questionID],
+              currentProgress == .unanswered || currentProgress == .draft else { return }
+        texts[questionID] = cleaned
+        self.progress[questionID] = cleaned.isEmpty ? .unanswered : .draft
+        errorMessage = cleaned.isEmpty ? nil : "Распознано (\(engine)) — проверь текст и прими"
+    }
+
+    /// Latest recording file for the question, if any.
+    func audioFileURL(for questionID: String) -> URL? {
+        guard let sessionID, let fileName = audioFileNames[questionID] ?? nil,
+              !fileName.isEmpty, let speech else { return nil }
+        let url = store.sessionDirectory(sessionID)
+            .appendingPathComponent("audio").appendingPathComponent(fileName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func playRecording(questionID: String) {
+        guard let url = audioFileURL(for: questionID) else { return }
+        do {
+            player = try AVAudioPlayer(contentsOf: url)
+            player?.play()
+        } catch {}
+    }
+
+    func stopPlayback() { player?.stop(); player = nil }
+
+    private var player: AVAudioPlayer?
+
     private func autosave() {
         guard let sessionID else { return }
         var draft = SessionDraft(sessionID: sessionID)
+        draft.inputDeviceUID = speech?.persistedDeviceUID
         for question in questions {
             draft.entries[question.id] = DraftEntry(
                 state: draftEntryState(progress[question.id] ?? .unanswered),
                 text: progress[question.id] == .answered || progress[question.id] == .draft
                     ? texts[question.id] : nil,
-                updatedAtUnix: Date().timeIntervalSince1970)
+                updatedAtUnix: Date().timeIntervalSince1970,
+                audioFile: audioFileNames[question.id])
         }
         do {
             try store.saveDraft(draft)
@@ -207,6 +277,11 @@ final class SessionViewModel: ObservableObject {
 
     func submit() {
         guard let sessionID else { return }
+        speech?.endRunCleanup()
+        speech?.cancelRecording()
+        // Local audio is no longer needed once the batch is submitted.
+        try? FileManager.default.removeItem(
+            at: store.sessionDirectory(sessionID).appendingPathComponent("audio"))
         do {
             let input = try store.loadInput(sessionID)
             let result = buildResult()
