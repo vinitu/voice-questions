@@ -330,9 +330,9 @@ func finishWaiting(_ waitResult: WaitResult, record: SessionRecord,
             if case .outputExists(let path) = error {
                 exitWithFailure(.outputExists(path))
             }
-            exitWithFailure(.writeFailure)
+            exitWithFailure(.internalError(error))
         } catch {
-            exitWithFailure(.writeFailure)
+            exitWithFailure(.internalError(error))
         }
     case .cancelled:
         waitLock.releaseIfMine()

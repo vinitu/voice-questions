@@ -42,8 +42,15 @@ public enum AtomicFile {
         try write(data, to: url, permissions: permissions)
     }
 
-    /// Guarantees a directory exists with user-only permissions.
+    /// Guarantees a directory exists; permissions are tightened to user-only
+    /// only when this call creates the directory. Pre-existing directories
+    /// (like /tmp as an output parent) are left as they are.
     public static func ensureDirectory(_ url: URL) throws {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+           isDirectory.boolValue {
+            return
+        }
         try FileManager.default.createDirectory(
             at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try FileManager.default.setAttributes(

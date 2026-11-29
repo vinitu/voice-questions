@@ -39,6 +39,8 @@ run: app
 # `voice-questions resume <id>`.
 acceptance: app
 	$(SWIFT_ENV) $(SWIFT) build --show-bin-path >/dev/null
+	# a fresh session id for every battery run
+	python3 -c "import json; p='$(CURDIR)/Examples/acceptance-30.json'; d=json.load(open(p)); d['session_id']=__import__('uuid').uuid4().hex.upper()[:8]+'-'+d['session_id'][9:] if False else str(__import__('uuid').uuid4()); json.dump(d, open(p,'w'), ensure_ascii=False, indent=2)"
 	"$$($(SWIFT_ENV) $(SWIFT) build --show-bin-path)/voice-questions" run \
 		--input "$(CURDIR)/Examples/acceptance-30.json" \
 		--output "$(HOME)/Desktop/voice-questions-acceptance.json" \
