@@ -259,42 +259,27 @@ func launchApp(for sessionID: UUID) async throws {
         throw SessionError.appNotInstalled(bundle.path)
     }
 
-    // Test bundles (stub apps in temp dirs) launch directly: LaunchServices
-    // refuses to register them, and the hermetic suite relies on the env
-    // override. Production bundles ALWAYS go through LaunchServices: one
-    // instance, one window, working TCC prompts.
-    if ProcessInfo.processInfo.environment["VOICE_QUESTIONS_APP_BUNDLE"] != nil
-        && !ProcessInfo.processInfo.environment["VOICE_QUESTIONS_APP_BUNDLE"]!.isEmpty {
-        let process = Process()
-        process.executableURL = binary
-        process.arguments = ["--session", sessionID.uuidString]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            return
-        } catch {
-            throw SessionError.appNotInstalled("stub launch failed: \(error)")
+    // One window: another app instance already serving any session wins.
+    let store = SessionStore()
+    for summary in try store.listSummaries() {
+        let holder = store.appLock(summary.id).liveHolder()
+        if holder != nil, summary.state != .complete {
+            throw SessionError.appNotInstalled(
+                "interview window already open (session \(summary.id.uuidString.prefix(8)), pid \(holder!))")
         }
     }
 
-    let configuration = NSWorkspace.OpenConfiguration()
-    configuration.arguments = ["--session", sessionID.uuidString]
-    configuration.activates = true
+    let process = Process()
+    process.executableURL = binary
+    process.arguments = ["--session", sessionID.uuidString]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
     do {
-        _ = try await NSWorkspace.shared.openApplication(at: bundle, configuration: configuration)
+        try process.run()
+        // The app outlives the launcher on purpose.
     } catch {
-        throw SessionError.appNotInstalled("LaunchServices launch failed: \(error)")
+        throw SessionError.appNotInstalled("cannot launch \(binary.path): \(error)")
     }
-
-    // Verify the app actually attached; some silent failures report success.
-    for _ in 0..<12 {
-        try await Task.sleep(for: .seconds(0.5))
-        let store = SessionStore()
-        if let record = try? store.loadRecord(sessionID), record.state != .waiting { return }
-        if store.appLock(sessionID).liveHolder() != nil { return }
-    }
-    throw SessionError.appNotInstalled("LaunchServices launch did not attach within 6 s")
 }
 
 // MARK: - completion printing

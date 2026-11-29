@@ -7,10 +7,13 @@ import Foundation
 /// removed with the interview window.
 @MainActor
 final class KeyboardRouter {
+    enum Direction { case up, down }
+
     private var monitor: Any?
 
     var onSpace: (() -> Void)?
     var onEscape: (() -> Void)?
+    var onArrow: ((Direction) -> Void)?
 
     func install() {
         guard monitor == nil else { return }
@@ -46,6 +49,15 @@ final class KeyboardRouter {
                 return nil
             }
             return event
+        }
+
+        if event.type == .keyDown {
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                .subtracting(.numericPad)
+            if !inText || modifiers.contains(.command) {
+                if event.keyCode == 125 { onArrow?(.down); return nil }
+                if event.keyCode == 126 { onArrow?(.up); return nil }
+            }
         }
 
         return event
