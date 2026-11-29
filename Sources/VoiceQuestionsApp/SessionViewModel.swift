@@ -61,8 +61,10 @@ final class SessionViewModel: ObservableObject {
     // MARK: loading
 
     func prepare(sessionID id: UUID) {
+        speechDebugLog.line("prepare: start")
         do {
             let record = try store.loadRecord(id)
+            speechDebugLog.line("prepare: record loaded, state=\(record.state)")
             if record.state == .complete {
                 // A committed session has nothing left to interview.
                 NSApp.terminate(nil)
@@ -97,11 +99,19 @@ final class SessionViewModel: ObservableObject {
             }
             speech = controller
 
+            // The interview window holds the session until it is committed:
+            // take the lock and reflect it in the stored state.
+            try store.appLock(id).acquire()
+            var opened = record
+            opened.state = .drafting
+            try store.updateRecord(opened)
+
             activeIndex = firstRemainingIndex()
             sessionID = id
 
             keyboard.onSpace = { [weak self] in self?.handleSpace() }
             keyboard.onEscape = { [weak self] in self?.leaveEditing() }
+            speechDebugLog.line("prepare: installing keyboard")
             keyboard.install()
 
             selectInitialQuestion()
@@ -361,6 +371,7 @@ final class SessionViewModel: ObservableObject {
             let result = buildResult()
             try validateSessionResult(result, against: input)
             try store.commitResult(result)
+            speechDebugLog.line("commit ok: \(result.items.count) items")
             store.appLock(sessionID).releaseIfMine()
             committing = false
             phase = .finished(result.status)
@@ -371,7 +382,8 @@ final class SessionViewModel: ObservableObject {
             committing = false
             stage = .confirm
             phase = .interviewing
-            failureHint = "Отправка не удалась: \(error). Пробел — повторить."
+            speechDebugLog.line("commit FAILED: \(error)")
+            failureHint = "Отправка не удалась. Пробел — повторить."
         }
     }
 

@@ -100,16 +100,24 @@ final class PCMFormatError: Error, CustomStringConvertible {
 final class MicCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     private let session = AVCaptureSession()
     private var deviceInput: AVCaptureDeviceInput?
+    private var audioOutput: AVCaptureAudioDataOutput?
+    private var outputConfigured = false
+    private let delegateQueue = DispatchQueue(label: "voicequestions.capture")
     var onBuffer: (@Sendable (AVAudioPCMBuffer, AVAudioFormat) -> Void)?
     var onError: (@Sendable (Error) -> Void)?
     private let queue = DispatchQueue(label: "voicequestions.capture")
 
     func configure(device: AVCaptureDevice) throws {
-        if let current = deviceInput, current.device.uniqueID == device.uniqueID {
-            return // already bound to this device
+        speechDebugLog.line("capture configure device=\(device.localizedName)")
+        if let current = deviceInput, current.device.uniqueID == device.uniqueID,
+           outputConfigured, audioOutput != nil {
+            return // already bound to this device with a live output
         }
         session.beginConfiguration()
-        defer { session.commitConfiguration() }
+        defer {
+            session.commitConfiguration()
+            speechDebugLog.line("capture configured: inputs=\(session.inputs.count) outputs=\(session.outputs.count)")
+        }
         session.sessionPreset = .high
         let input: AVCaptureDeviceInput
         do {
@@ -123,12 +131,27 @@ final class MicCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         deviceInput = input
         guard session.canAddInput(input) else { throw SpeechFailure.deviceUnavailable }
         session.addInput(input)
+
+        // THE output: without it buffers never flow. Added exactly once and
+        // kept across rebinds.
+        if audioOutput == nil || !outputConfigured {
+            let output = AVCaptureAudioDataOutput()
+            guard session.canAddOutput(output) else { throw SpeechFailure.deviceUnavailable }
+            output.setSampleBufferDelegate(self, queue: delegateQueue)
+            session.addOutput(output)
+            if let existing = audioOutput { session.removeOutput(existing) }
+            audioOutput = output
+            outputConfigured = true
+        }
     }
 
     func run() throws {
-        guard deviceInput != nil else { throw SpeechFailure.deviceUnavailable }
+        guard deviceInput != nil, outputConfigured else {
+            throw SpeechFailure.deviceUnavailable
+        }
         guard !session.isRunning else { return }
         session.startRunning()
+        speechDebugLog.line("capture session running")
     }
 
     func stop() {
@@ -394,6 +417,7 @@ final class RecordingRun: @unchecked Sendable {
             audioFile = try? AVAudioFile(
                 forWriting: audioURL, settings: format.settings,
                 commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+            speechDebugLog.line("audio file open: \(audioURL.lastPathComponent)")
         }
         try? audioFile?.write(from: buffer)
 
@@ -588,6 +612,7 @@ final class SpeechCaptureController: ObservableObject {
         do {
             // Bind the shared capture to the selected device (rebinds only on
             // a device change) and start the buffer flow.
+            speechDebugLog.line("configure shared capture for \(device.localizedName)")
             try capture.configure(device: device)
             configuredDeviceUID = device.uniqueID
             capture.onBuffer = { [weak self, weak newRun] buffer, format in

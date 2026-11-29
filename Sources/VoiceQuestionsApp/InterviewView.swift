@@ -33,7 +33,10 @@ struct RootView: View {
                 ProgressView("Ожидание сессии…")
             }
         }
-        .onAppear(perform: loadSessionFromLaunchArguments)
+        .onAppear {
+            speechDebugLog.line("RootView appear")
+            loadSessionFromLaunchArguments()
+        }
         .onDisappear {
             model?.keyboard.remove()
         }
