@@ -147,6 +147,8 @@ final class DictationPipeline: @unchecked Sendable {
     private let analyzer: SpeechAnalyzer
     private let inputSource: AsyncStream<AnalyzerInput>.Continuation
     private var resultsTask: Task<ResultSummary, Error>?
+    /// Latest non-final transcript (empty for presets that report none).
+    private let volatileBox = VolatileBox()
 
     struct ResultSummary: Sendable {
         var text = ""
@@ -169,6 +171,7 @@ final class DictationPipeline: @unchecked Sendable {
         inputSource = source
         try await analyzer.start(inputSequence: stream)
         let module = self.module
+        let volatileBox = self.volatileBox
         resultsTask = Task { () -> ResultSummary in
             var summary = ResultSummary()
             for try await result in module.results {
@@ -176,6 +179,8 @@ final class DictationPipeline: @unchecked Sendable {
                     summary.text += " \(result.text)"
                     summary.finalCount += 1
                     summary.lastFinalArrival = Date()
+                } else {
+                    volatileBox.text = "\(result.text)"
                 }
             }
             return summary
@@ -184,6 +189,11 @@ final class DictationPipeline: @unchecked Sendable {
 
     func feed(_ buffer: AVAudioPCMBuffer) {
         inputSource.yield(AnalyzerInput(buffer: buffer))
+    }
+
+    /// The newest partial text, cleaned; empty when the preset reports none.
+    func currentVolatile() -> String {
+        volatileBox.text
     }
 
     /// Finalizes and waits for the last final result. `timeout` guards against
@@ -200,6 +210,16 @@ final class DictationPipeline: @unchecked Sendable {
             seconds: timeoutSeconds, default: ResultSummary()) {
             (try? await resultsTask.value) ?? ResultSummary()
         }
+    }
+}
+
+/// Thread-safe box for the newest partial transcript.
+final class VolatileBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = ""
+    var text: String {
+        get { lock.lock(); defer { lock.unlock() }; return storage }
+        set { lock.lock(); storage = newValue; lock.unlock() }
     }
 }
 
@@ -303,6 +323,11 @@ final class RecordingRun: @unchecked Sendable {
         capture.stop()
     }
 
+    /// Live partial transcript from the dictation pipeline, if any.
+    func currentVolatile() -> String {
+        pipeline?.currentVolatile() ?? ""
+    }
+
     /// Returns the recognized text through the dictation pipeline, or through
     /// the file fallback, or an empty string when nothing was recognized.
     func finish() async -> (text: String, engine: String) {
@@ -371,6 +396,14 @@ final class SpeechCaptureController: ObservableObject {
     private var startedAt: Date?
     private var recorderID = 0
     private var micPermissionGranted = false
+    /// Set while the launch task is between the space press and the engine
+    /// start; blocks re-entrant starts (the repeat key presses that otherwise
+    /// spawned parallel recordings and permission prompts).
+    private var launchingRecording = false
+    /// Question whose recording is live, for the sidebar mic icon.
+    @Published private(set) var recordingQuestionID: String?
+    /// Latest volatile transcript text, if the module reports any.
+    @Published private(set) var liveVolatile: String = ""
 
     private let store: SessionStore
     private let sessionID: UUID
@@ -430,11 +463,24 @@ final class SpeechCaptureController: ObservableObject {
     var canRecord: Bool { !phase.isBusy }
 
     func startRecording(questionID: String) {
-        guard !phase.isBusy else { return }
+        guard !phase.isBusy, !launchingRecording, self.run == nil else { return }
+        launchingRecording = true
+        // Reflect the attempt immediately: canRecord flips false here, so a
+        // held Space cannot spawn parallel launches or permission prompts.
+        phase = .recording(elapsed: 0)
+        recordingQuestionID = questionID
         Task { await beginRecording(questionID: questionID) }
     }
 
     private func beginRecording(questionID: String) async {
+        defer {
+            launchingRecording = false
+            if case .recording(elapsed: 0) = phase, run == nil {
+                // Launch failed before any engine started.
+                phase = .failed(reason: SpeechFailure.engineError("запуск не состоялся").message)
+                recordingQuestionID = nil
+            }
+        }
         if !micPermissionGranted {
             micPermissionGranted = await AVCaptureDevice.requestAccess(for: .audio)
         }
@@ -494,6 +540,8 @@ final class SpeechCaptureController: ObservableObject {
             let outcome = await current.finish()
             await MainActor.run {
                 guard self.run === current else { return }
+                self.recordingQuestionID = nil
+                self.liveVolatile = ""
                 self.onTranscript?(current.token.questionID, outcome.text, outcome.engine)
                 if TranscriptCleaner.clean(outcome.text).isEmpty {
                     self.phase = .failed(reason: SpeechFailure.silent.message)
@@ -506,13 +554,23 @@ final class SpeechCaptureController: ObservableObject {
 
     /// Abort without a transcript; the draft stays as it was.
     func cancelRecording() {
-        guard let current = run else { return }
+        guard let current = run else {
+            phase = .idle
+            recordingQuestionID = nil
+            liveVolatile = ""
+            return
+        }
         elapsedTimer?.invalidate()
         elapsedTimer = nil
         meterLevel = 0
         Task {
             _ = await current.finish()
-            await MainActor.run { self.run = nil; self.phase = .idle }
+            await MainActor.run {
+                self.run = nil
+                self.phase = .idle
+                self.recordingQuestionID = nil
+                self.liveVolatile = ""
+            }
         }
     }
 
@@ -526,18 +584,25 @@ final class SpeechCaptureController: ObservableObject {
     }
 
     private func startElapsedTimer() {
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let startedAt = self.startedAt else { return }
                 let seconds = Int(Date().timeIntervalSince(startedAt))
                 self.lastElapsed = seconds
                 if case .recording = self.phase {
                     self.phase = .recording(elapsed: seconds)
+                    if let run = self.run {
+                        self.liveVolatile = Self.cleanVolatile(run.currentVolatile())
+                    }
                 }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         elapsedTimer = timer
+    }
+
+    static func cleanVolatile(_ raw: String) -> String {
+        TranscriptCleaner.clean(raw)
     }
 }
 

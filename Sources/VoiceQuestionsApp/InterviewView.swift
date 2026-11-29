@@ -169,11 +169,18 @@ private struct QuestionEditorView: View {
                 }
             })) {
             ForEach(Array(model.questions.enumerated()), id: \.element.id) { index, question in
+                let isRecording = model.speech?.recordingQuestionID == question.id
                 HStack(spacing: 8) {
-                    Image(systemName: (model.progress[question.id] ?? .unanswered).symbol)
-                        .foregroundStyle(
-                            (model.progress[question.id] ?? .unanswered) == .answered
-                                ? Color.green : Color.secondary)
+                    if isRecording {
+                        Image(systemName: "mic.fill")
+                            .foregroundStyle(Color.red)
+                            .symbolRenderingMode(.hierarchical)
+                    } else {
+                        Image(systemName: (model.progress[question.id] ?? .unanswered).symbol)
+                            .foregroundStyle(
+                                (model.progress[question.id] ?? .unanswered) == .answered
+                                    ? Color.green : Color.secondary)
+                    }
                     Text(question.prompt)
                         .lineLimit(2)
                 }
@@ -308,16 +315,9 @@ private struct QuestionEditorView: View {
                 ProgressView()
                     .controlSize(.small)
             default:
-                Button {
-                    if progress == .answered || progress == .skipped {
-                        model.reopenCurrent()
-                    }
-                    model.prepareVoiceRecording(questionID: question.id)
-                } label: {
-                    Label("Записать", systemImage: "mic.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(progress == .skipped)
+                // Voice starts with held Space; the button row carries no
+                // «Записать» primary. Mouse users: the ⋯ menu has Перезаписать.
+                EmptyView()
             }
         }
     }
@@ -335,8 +335,14 @@ private struct QuestionEditorView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         case .recording(let elapsed):
-            Text("Запись… \(elapsed) c").font(.callout)
-                .foregroundStyle(.red).monospacedDigit()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Запись… \(elapsed) c").font(.callout)
+                    .foregroundStyle(.red).monospacedDigit()
+                if let speech = model.speech, !speech.liveVolatile.isEmpty {
+                    Text(speech.liveVolatile).font(.callout).italic()
+                        .foregroundStyle(.secondary).lineLimit(3)
+                }
+            }
         case .transcribing:
             Text("Распознаём…").font(.callout).foregroundStyle(.secondary)
         case .done(let engine):
