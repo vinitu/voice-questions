@@ -56,7 +56,6 @@ final class SessionViewModel: ObservableObject {
     @Published var texts: [String: String] = [:]
     @Published var progress: [String: QuestionProgress] = [:]
     @Published var phase: Phase = .loading
-    @Published var showReview = false
     @Published var errorMessage: String?
     /// Speech capture for this session; created in prepare before first use.
     @Published var speech: SpeechCaptureController?
@@ -129,6 +128,9 @@ final class SessionViewModel: ObservableObject {
             keyboard.onEscape = { [weak self] in
                 self?.escapeToNextQuestion()
             }
+            keyboard.onReturn = { [weak self] in
+                self?.requestSubmitFromList()
+            }
             keyboard.install()
 
             phase = .interviewing
@@ -195,15 +197,13 @@ final class SessionViewModel: ObservableObject {
     }
 
     func moveNext() {
-        guard activeIndex < questions.count - 1 else { showReview = true; return }
+        guard activeIndex < questions.count - 1 else { return }
         activeIndex += 1
-        showReview = false
     }
 
     func movePrevious() {
         guard activeIndex > 0 else { return }
         activeIndex -= 1
-        showReview = false
     }
 
     /// Applies a late-arriving transcript only while its question is still
@@ -238,7 +238,6 @@ final class SessionViewModel: ObservableObject {
         case .up: movePrevious()
         case .down: moveNext()
         }
-        showReview = false
     }
 
     /// Accepts the current question when its text is non-empty and it is not
@@ -262,6 +261,7 @@ final class SessionViewModel: ObservableObject {
             return
         }
         guard speech.canRecord, let question = currentQuestion else { return }
+        acceptCurrentIfText()
         speech.startRecording(questionID: question.id)
     }
 
@@ -287,15 +287,6 @@ final class SessionViewModel: ObservableObject {
         guard phase == .interviewing else { return }
         acceptCurrentIfText()
         submit()
-    }
-
-    /// The «Обзор и отправка» button: accept the current draft first, then
-    /// show the review.
-    func openReview() {
-        guard phase == .interviewing else { return }
-        acceptCurrentIfText()
-        withAnimation { showReview = true }
-        stopPlayback()
     }
 
     func playRecording(questionID: String) {

@@ -42,11 +42,7 @@ private struct InterviewContentView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if model.showReview {
-                ReviewListView(model: model)
-            } else {
-                QuestionEditorView(model: model)
-            }
+            QuestionEditorView(model: model)
             Divider()
             footer
         }
@@ -54,23 +50,19 @@ private struct InterviewContentView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text(showingReview ? "Обзор всех вопросов" : "Вопрос \(model.activeIndex + 1) из \(model.questions.count)")
+            Text("Вопрос \(model.activeIndex + 1) из \(model.questions.count)")
                 .font(.headline)
             Spacer()
             deviceControls
-            if !showingReview {
-                ProgressView(value: Double(model.answeredCount + model.skippedCount),
-                             total: Double(max(model.questions.count, 1)))
-                    .frame(width: 140)
-                Text("\(model.answeredCount + model.skippedCount)/\(model.questions.count)")
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
+            ProgressView(value: Double(model.answeredCount + model.skippedCount),
+                         total: Double(max(model.questions.count, 1)))
+                .frame(width: 140)
+            Text("\(model.answeredCount + model.skippedCount)/\(model.questions.count)")
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
         }
         .padding()
     }
-
-    private var showingReview: Bool { model.showReview }
 
     private var deviceControls: some View {
         Group {
@@ -99,16 +91,9 @@ private struct InterviewContentView: View {
     private var footer: some View {
         HStack {
             Spacer()
-            if !showingReview {
-                Button("Отказаться от сессии", role: .destructive) {
-                    model.discard()
-                }
+            Button("Отказаться от сессии", role: .destructive) {
+                model.discard()
             }
-            Button(model.showReview ? "Вернуться к ответам" : "Обзор и отправка") {
-                model.showReview ? model.showReview = false : model.openReview()
-            }
-            .keyboardShortcut(.return, modifiers: [.command])
-            .buttonStyle(.borderedProminent)
         }
         .padding()
     }
@@ -151,7 +136,6 @@ private struct QuestionEditorView: View {
                     model.requestSubmitFromList()
                 } else {
                     model.activeIndex = newValue
-                    model.showReview = false
                 }
             })) {
             ForEach(Array(model.questions.enumerated()), id: \.element.id) { index, question in
@@ -283,66 +267,5 @@ private struct QuestionEditorView: View {
             .foregroundStyle(color)
             .font(.callout.weight(.medium))
             .padding(.vertical, 2)
-    }
-}
-
-/// The final review before submission: every question, its state and text.
-private struct ReviewListView: View {
-    @ObservedObject var model: SessionViewModel
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                summary
-                ForEach(model.questions, id: \.id) { question in
-                    let progress = model.progress[question.id] ?? .unanswered
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: progress.symbol)
-                            .foregroundStyle(progress == .answered ? Color.green : Color.secondary)
-                            .frame(width: 22)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(question.prompt).font(.body.weight(.medium))
-                            Text(answerPreview(question, progress))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
-                }
-                if model.exportStatus == .partial {
-                    Text("Вопросов без ответа: \(model.outstandingCount). "
-                        + "Отправка пометит их как unanswered в результате.")
-                        .foregroundStyle(.orange)
-                        .font(.callout)
-                }
-            }
-            .padding()
-        }
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                Spacer()
-                Button("Отправить результат") {
-                    model.submit()
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding()
-        }
-    }
-
-    private var summary: some View {
-        Text("Принято: \(model.answeredCount), пропущено: \(model.skippedCount), "
-            + "без ответа: \(model.outstandingCount)")
-            .font(.headline)
-    }
-
-    private func answerPreview(_ question: Question, _ progress: QuestionProgress) -> String {
-        switch progress {
-        case .answered: return (model.texts[question.id] ?? "").isEmpty
-            ? "—" : model.texts[question.id]!
-        case .skipped: return "Пользователь пропустил этот вопрос."
-        case .draft: return "Черновик: \(model.texts[question.id] ?? "")"
-        case .unanswered: return "Нет черновика."
-        }
     }
 }

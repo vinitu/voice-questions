@@ -15,6 +15,7 @@ final class KeyboardRouter {
     var onArrow: ((_ direction: Direction) -> Void)?
     var onSpace: (() -> Void)?
     var onEscape: (() -> Void)?
+    var onReturn: (() -> Void)?
 
     enum Direction { case up, down }
 
@@ -60,6 +61,16 @@ final class KeyboardRouter {
         if event.type == .keyDown, event.keyCode == 53 { // escape
             onEscape?()
             return nil
+        }
+
+        if event.type == .keyDown, event.keyCode == 36 { // return
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if mods.contains(.command) {
+                // ⌘↩ sends the whole batch to the agent, from anywhere.
+                onReturn?()
+                return nil
+            }
+            return event // a plain return keeps editing behaviour
         }
 
         guard event.type == .keyDown else { return event }
