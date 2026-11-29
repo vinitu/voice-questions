@@ -62,9 +62,6 @@ final class SessionViewModel: ObservableObject {
     @Published var speech: SpeechCaptureController?
     /// Window keyboard routing (arrows navigate, held Space records).
     let keyboard = KeyboardRouter()
-    /// A submit was requested from the question list; the view shows the
-    /// partial-confirm dialog before the result goes to the agent.
-    @Published var pendingSubmitFromList = false
     /// Latest local audio file name per question (inside session/audio).
     @Published var audioFileNames: [String: String] = [:]
 
@@ -284,17 +281,12 @@ final class SessionViewModel: ObservableObject {
         phase == .interviewing && (speech?.canRecord ?? false)
     }
 
-    /// The last item of the question list: send the batch to the agent. Fully
-    /// answered or skipped sessions submit right away; a partial batch asks for
-    /// confirmation first.
+    /// The last item of the question list: send the batch to the agent right
+    /// away, partial or not (the user asked for no confirmations).
     func requestSubmitFromList() {
         guard phase == .interviewing else { return }
         acceptCurrentIfText()
-        if outstandingCount == 0 {
-            submit()
-        } else {
-            pendingSubmitFromList = true
-        }
+        submit()
     }
 
     /// The «Обзор и отправка» button: accept the current draft first, then

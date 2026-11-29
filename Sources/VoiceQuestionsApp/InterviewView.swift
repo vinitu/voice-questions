@@ -98,22 +98,10 @@ private struct InterviewContentView: View {
 
     private var footer: some View {
         HStack {
-            if let message = model.errorMessage {
-                Text(message).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-            }
             Spacer()
             if !showingReview {
                 Button("Отказаться от сессии", role: .destructive) {
-                    presentationConfirmed = true
-                }
-                .confirmationDialog(
-                    "Удалить сессию вместе с черновиком?",
-                    isPresented: Binding(get: { presentationConfirmed },
-                                         set: { presentationConfirmed = $0 })) {
-                    Button("Удалить сессию", role: .destructive) { model.discard() }
-                    Button("Продолжить отвечать", role: .cancel) {}
-                } message: {
-                    Text("Ждущий агент не получит результат.")
+                    model.discard()
                 }
             }
             Button(model.showReview ? "Вернуться к ответам" : "Обзор и отправка") {
@@ -124,8 +112,6 @@ private struct InterviewContentView: View {
         }
         .padding()
     }
-
-    @State private var presentationConfirmed = false
 }
 
 /// Live input level, kept tiny so it fits the toolbar.
@@ -198,18 +184,6 @@ private struct QuestionEditorView: View {
             .tag(-1)
         }
         .listStyle(.sidebar)
-        .confirmationDialog(
-            "Отправить частично?",
-            isPresented: Binding(
-                get: { model.pendingSubmitFromList },
-                set: { model.pendingSubmitFromList = $0 })) {
-            Button("Отправить \(model.outstandingCount) вопрос(ов) как unanswered") {
-                model.submit()
-            }
-            Button("Вернуться к ответам", role: .cancel) {}
-        } message: {
-            Text("Статус результата будет partial.")
-        }
     }
 
     private var editor: some View {
@@ -274,75 +248,9 @@ private struct QuestionEditorView: View {
     @ViewBuilder
     private func speechControls(question: Question, progress: QuestionProgress) -> some View {
         if let speech = model.speech {
-            let answered = progress == .answered || progress == .skipped
             HStack(spacing: 10) {
-                phaseButton(question: question, progress: progress)
-                statusLabel(phase: speech.phase)
                 overflowMenu(question: question, progress: progress)
             }
-            if case .failed(let reason) = speech.phase {
-                Text(reason).font(.callout).foregroundStyle(.red)
-            }
-            if answered {
-                Text("Ответ принят: новая запись не заменит его, пока снова не нажмёшь «Переписать».")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func phaseButton(
-        question: Question, progress: QuestionProgress
-    ) -> some View {
-        if let speech = model.speech {
-            switch speech.phase {
-            case .recording:
-                Button {
-                    model.stopVoiceRecording()
-                } label: {
-                    Label("Стоп", systemImage: "stop.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-            case .transcribing:
-                ProgressView()
-                    .controlSize(.small)
-            default:
-                // Voice starts with held Space; the button row carries no
-                // «Записать» primary. Mouse users: the ⋯ menu has Перезаписать.
-                EmptyView()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func statusLabel(phase: SpeechPhase) -> some View {
-        switch phase {
-        case .idle:
-            HStack(spacing: 6) {
-                Image(systemName: "space")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(Capsule().strokeBorder(Color.secondary.opacity(0.4)))
-                Text("пробел — старт/стоп · esc — пропустить · ↑↓ — сохранить и перейти")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        case .recording(let elapsed):
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Запись… \(elapsed) c").font(.callout)
-                    .foregroundStyle(.red).monospacedDigit()
-                if let speech = model.speech, !speech.liveVolatile.isEmpty {
-                    Text(speech.liveVolatile).font(.callout).italic()
-                        .foregroundStyle(.secondary).lineLimit(3)
-                }
-            }
-        case .transcribing:
-            Text("Распознаём…").font(.callout).foregroundStyle(.secondary)
-        case .done(let engine):
-            Text("Готово (\(engine)): проверь текст и прими.").font(.callout)
-                .foregroundStyle(.green)
-        case .failed:
-            Text("").font(.callout)
         }
     }
 
@@ -381,8 +289,6 @@ private struct QuestionEditorView: View {
 /// The final review before submission: every question, its state and text.
 private struct ReviewListView: View {
     @ObservedObject var model: SessionViewModel
-    @State private var confirmPartial = false
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -416,19 +322,9 @@ private struct ReviewListView: View {
             HStack {
                 Spacer()
                 Button("Отправить результат") {
-                    if model.exportStatus == .partial { confirmPartial = true } else { model.submit() }
+                    model.submit()
                 }
                 .buttonStyle(.borderedProminent)
-                .confirmationDialog(
-                    "Отправить частично?",
-                    isPresented: Binding(get: { confirmPartial }, set: { confirmPartial = $0 })) {
-                    Button("Отправить \(model.outstandingCount) вопрос(ов) как unanswered") {
-                        model.submit()
-                    }
-                    Button("Вернуться к ответам", role: .cancel) {}
-                } message: {
-                    Text("Статус результата будет partial.")
-                }
             }
             .padding()
         }
