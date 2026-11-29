@@ -51,9 +51,15 @@ final class KeyboardRouter {
             if event.type == .keyUp {
                 // A typing space returns its keyUp as usual; a toggle space
                 // never lets keyUp through (it would land in a focused view).
-                return inText ? event : nil
+                let routed = inText
+                speechDebugLog.line("space keyUp: \(routed ? "passed (editor focused)" : "swallowed")")
+                return routed ? event : nil
             }
-            if inText { return event } // typing spaces stays typing
+            if inText {
+                speechDebugLog.line("space keyDown: passed (editor focused)")
+                return event
+            }
+            speechDebugLog.line("space keyDown: consumed → toggle")
             onSpace?()
             return nil
         }
