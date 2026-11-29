@@ -37,12 +37,15 @@ run: app
 # 30-question fixture and waits for the submission. The CLI prints the session
 # id and the output path; a quit mid-battery is resumed with
 # `voice-questions resume <id>`.
+# Battery battery: N ?= 30 questions (make acceptance N=5 for a short run).
+N ?= 30
 acceptance: app
 	$(SWIFT_ENV) $(SWIFT) build --show-bin-path >/dev/null
-	# a fresh session id for every battery run
-	python3 -c "import json; p='$(CURDIR)/Examples/acceptance-30.json'; d=json.load(open(p)); d['session_id']=__import__('uuid').uuid4().hex.upper()[:8]+'-'+d['session_id'][9:] if False else str(__import__('uuid').uuid4()); json.dump(d, open(p,'w'), ensure_ascii=False, indent=2)"
+	@mkdir -p "$(HOME)/.config/VoiceQuestions"
+	# battery fixture outside the checkout: first N questions, fresh session id
+	python3 -c "import json,uuid,os; home=os.environ['HOME']; d=json.load(open('$(CURDIR)/Examples/acceptance-30.json')); d['questions']=d['questions'][:$(N)]; d['session_id']=str(uuid.uuid4()); json.dump(d, open(home+'/.config/VoiceQuestions/battery.json','w'), ensure_ascii=False, indent=2)"
 	"$$($(SWIFT_ENV) $(SWIFT) build --show-bin-path)/voice-questions" run \
-		--input "$(CURDIR)/Examples/acceptance-30.json" \
+		--input "$(HOME)/.config/VoiceQuestions/battery.json" \
 		--output "$(HOME)/Desktop/voice-questions-acceptance.json" \
 		--timeout 5400
 	@printf 'Acceptance result: %s\n' "$(HOME)/Desktop/voice-questions-acceptance.json"
