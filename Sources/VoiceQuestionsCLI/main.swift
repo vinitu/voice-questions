@@ -235,7 +235,8 @@ func exitWithFailure(_ failure: Failure) -> Never {
 /// Locates the signed app bundle for launching. `$VOICE_QUESTIONS_APP_BUNDLE`
 /// wins, then a bundle next to the repository (`dist/`), then /Applications.
 func locateAppBundle() -> URL? {
-    if let override = ProcessInfo.processInfo.environment["VOICE_QUESTIONS_APP_BUNDLE"] {
+    if let override = ProcessInfo.processInfo.environment["VOICE_QUESTIONS_APP_BUNDLE"],
+       !override.isEmpty {
         let url = URL(fileURLWithPath: expandPath(override))
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
@@ -474,7 +475,7 @@ switch arguments.first {
 case nil, "--help", "-h":
     print(usage)
 case "--version":
-    print("voice-questions 0.2.0")
+    print("voice-questions 0.3.0")
 case "run":
     runCommand(Array(arguments.dropFirst()))
 case "resume":

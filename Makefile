@@ -1,4 +1,11 @@
 SWIFT ?= swift
+# The Command Line Tools toolchain on the local Macs lacks the SwiftUI macro
+# plugins that the macOS 27 SDK property wrappers require. When the bundled
+# macOS 26 SDK is present, build against it; Xcode toolchains ignore this.
+SWIFT_SDK := $(shell p=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk; test -d "$$p" && echo "$$p")
+ifneq ($(SWIFT_SDK),)
+SWIFT_ENV := SDKROOT=$(SWIFT_SDK)
+endif
 REVMUX ?= revmux
 APP_BUNDLE := dist/Voice Questions.app
 
@@ -14,7 +21,7 @@ help:
 		'make review-config Print the resolved RevMux configuration'
 
 build:
-	$(SWIFT) build
+	$(SWIFT_ENV) $(SWIFT) build
 
 app: build
 	plutil -lint Resources/Info.plist
@@ -32,7 +39,7 @@ test: build
 		version="$$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"; \
 		"$$cli" --help | grep -F 'Usage: voice-questions'; \
 		test "$$("$$cli" --version)" = "voice-questions $$version"; \
-	$(SWIFT) run VoiceQuestionsTestRunner; \
+	$(SWIFT_ENV) $(SWIFT) run VoiceQuestionsTestRunner; \
 		exit_code=0; "$$cli" unknown >/dev/null 2>&1 || exit_code=$$?; \
 		test "$$exit_code" -eq 64
 
