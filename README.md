@@ -2,7 +2,7 @@
 
 Voice Questions is a native macOS project for answering a batch of an agent’s questions in Russian. The planned app uses the local microphone and on-device speech recognition. It returns answers to the agent after the user reviews and submits them.
 
-The starter builds a SwiftUI window and a CLI with help and version commands. The app, session protocol, and agent integration are specified in [Requirements](docs/requirements.md).
+The starter builds a SwiftUI window and a CLI with help and version commands. The app, session protocol, and agent integration are specified in [Requirements](docs/requirements.md). The build sequence is in the [Implementation Plan](docs/implementation-plan.md).
 
 ## Build and Run
 
