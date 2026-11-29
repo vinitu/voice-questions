@@ -10,7 +10,7 @@ REVMUX ?= revmux
 APP_BUNDLE := dist/Voice Questions.app
 
 .DEFAULT_GOAL := help
-.PHONY: help build app run test check review-config
+.PHONY: help build app run test check review-config proto-app
 
 help:
 	@printf '%s\n' 'make build         Build the CLI and SwiftUI app' \
@@ -50,7 +50,8 @@ test: build
 		test "$$("$$cli" --version)" = "voice-questions $$version"; \
 	$(SWIFT_ENV) $(SWIFT) run VoiceQuestionsTestRunner; \
 		exit_code=0; "$$cli" unknown >/dev/null 2>&1 || exit_code=$$?; \
-		test "$$exit_code" -eq 64
+		test "$$exit_code" -eq 64; \
+	scripts/integration-test.sh "$$cli"
 
 check: app test
 	codesign --verify --strict --verbose=2 "$(APP_BUNDLE)"

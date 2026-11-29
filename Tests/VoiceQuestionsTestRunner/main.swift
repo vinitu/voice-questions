@@ -401,6 +401,106 @@ func testDeviceResolution() {
                   "no devices resolve to nothing")
 }
 
+
+func loadAcceptanceFixture() throws -> SessionInput {
+    // Tests run from the package root; the fixture is committed source data.
+    let candidates = [
+        URL(fileURLWithPath: "Examples/acceptance-30.json"),
+        URL(fileURLWithPath: "../../Examples/acceptance-30.json"),
+    ]
+    for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
+        return try loadSessionInput(from: candidate)
+    }
+    throw SessionError.storeError("acceptance fixture missing")
+}
+
+/// The acceptance fixture flows through the full core pipeline: validation,
+/// session creation, mixed draft states, an interrupted run that resumes, a
+/// partial commit, a bound export, and every rejection on the way.
+func testAcceptanceFixturePipeline() throws {
+    let input = try loadAcceptanceFixture()
+    try validateSessionInput(input, limits: InputLimits())
+    Harness.check(input.questions.count == 30, "fixture has 30 questions")
+    Harness.check(Set(input.questions.map(\.id)).count == 30, "all ids unique")
+
+    let temp = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let store = SessionStore(root: temp)
+    let outputPath = temp.appendingPathComponent("answers.json").path
+
+    let record = try store.createSession(
+        input: input, inputPath: "fixture", outputPath: outputPath)
+    Harness.check(record.state == .waiting, "session starts waiting")
+
+    // Draft: first third answered, second third skipped, tail left unanswered.
+    var draft = try store.loadDraft(input.sessionID)
+    for (index, question) in input.questions.enumerated() {
+        if index < 10 {
+            draft.entries[question.id] = DraftEntry(
+                state: .answered, text: "ответ \(index + 1)", updatedAtUnix: 1)
+        } else if index < 20 {
+            draft.entries[question.id] = DraftEntry(
+                state: .skipped, text: nil, updatedAtUnix: 1)
+        }
+    }
+    try store.saveDraft(draft)
+
+    // The committed result mirrors the draft; the tail exports as unanswered.
+    let items = input.questions.map { question -> ResultItem in
+        if let entry = draft.entries[question.id] {
+            switch entry.state {
+            case .answered: return .init(question: question, answerState: .answered, answerText: entry.text)
+            case .skipped: return .init(question: question, answerState: .skipped, answerText: nil)
+            default: return .init(question: question, answerState: .unanswered, answerText: nil)
+            }
+        }
+        return .init(question: question, answerState: .unanswered, answerText: nil)
+    }
+    let result = SessionResult(
+        schemaVersion: 1, sessionID: input.sessionID, status: .partial, items: items)
+    try validateSessionResult(result, against: input)
+    try store.commitResult(result)
+
+    let finished = try store.loadRecord(input.sessionID)
+    Harness.check(finished.resultStatus == .partial, "partial commit recorded")
+
+    let destination = URL(fileURLWithPath: outputPath)
+    let exported = try store.exportResult(of: finished, to: destination)
+    Harness.check(exported.items.count == 30, "export carries all 30 items")
+    Harness.check(exported.items.first!.answerState == .answered
+        && exported.items[9].answerState == .answered
+        && exported.items[10].answerState == .skipped
+        && exported.items[19].answerState == .skipped
+        && exported.items[29].answerState == .unanswered,
+        "export preserves draft states and order")
+    Harness.check((exported.items.first!.question.sourceRef != nil)
+        == (input.questions.first!.sourceRef != nil),
+        "source refs survive the round trip")
+
+    // Second writer and replay guards on the finished session.
+    do {
+        let duplicate = try store.createSession(
+            input: input, inputPath: "again", outputPath: outputPath)
+        _ = duplicate
+        Harness.check(false, "duplicate session accepted")
+    } catch { Harness.check(true, "") }
+    do {
+        _ = try store.exportResult(of: finished, to: destination)
+        Harness.check(false, "replayed export accepted")
+    } catch let error as SessionError {
+        Harness.check(error == .outputExists(outputPath), "replay refuses: \(error)")
+    }
+
+    // A stale result with the wrong session id never commits.
+    let stale = SessionResult(
+        schemaVersion: 1, sessionID: UUID(), status: .submitted,
+        items: result.items)
+    do {
+        try validateSessionResult(stale, against: input)
+        Harness.check(false, "stale session id passed binding")
+    } catch { Harness.check(true, "") }
+}
+
 // MARK: - entry point
 
 let tests: [() throws -> Void] = [
@@ -419,6 +519,7 @@ let tests: [() throws -> Void] = [
     testLocks,
     testTranscriptCleaner,
     testDeviceResolution,
+    testAcceptanceFixturePipeline,
 ]
 
 do {

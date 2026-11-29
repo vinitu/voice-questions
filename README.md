@@ -14,7 +14,7 @@ make run
 swift run voice-questions --help
 ```
 
-`make check` builds both products, runs the core test runner, exercises the CLI and verifies the signature of `dist/Voice Questions.app`.
+`make check` builds both products, runs the core test runner (66 checks), exercises the CLI, runs a hermetic CLI integration suite (`scripts/integration-test.sh`: stub-app round trips, timeout, cancel, second-writer and recovery in a temporary store via `$VOICE_QUESTIONS_STORE_DIR`) and verifies the signature of `dist/Voice Questions.app`.
 
 On Macs whose toolchain is the Command Line Tools (no Xcode), the Makefile builds against the bundled `MacOSX26.sdk`: the macOS 27 SDK expresses the SwiftUI property wrappers as macros whose plugin ships with full Xcode only. A full Xcode toolchain ignores this override and uses its default SDK.
 
@@ -48,7 +48,7 @@ Sessions live in `~/Library/Application Support/VoiceQuestions/sessions/<uuid>/`
 
 ## Speech
 
-The interview supports voice answers alongside typing. The header toolbar hosts the named input-device picker (with the system default marked) and a level meter. Per question there is one primary action per phase — «Записать» → «Стоп» → accepting the edited transcript and moving on — plus an overflow menu for playback, re-recording and skipping.
+The interview supports voice answers alongside typing. The header toolbar hosts the named input-device picker (with the system default marked, selection persisted across resumes while the device exists) and a level meter. Per question there is one primary action per phase — «Записать» → «Стоп» → accepting the edited transcript and moving on — plus an overflow menu for playback, re-recording and skipping.
 
 The primary engine is `SpeechAnalyzer` + `DictationTranscriber` (`longDictation`, `ru-RU`, on-device); Russian dictation assets must be enabled once per Mac (Системные настройки → Клавиатура → Диктовка). When the dictation pipeline yields nothing, the recorded file is transcribed through `SFSpeechRecognizer` with `requiresOnDeviceRecognition` as the documented fallback. Measurements are recorded in [docs/prototype-evidence.md](docs/prototype-evidence.md).
 

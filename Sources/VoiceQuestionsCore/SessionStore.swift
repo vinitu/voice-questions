@@ -60,9 +60,17 @@ public enum AtomicFile {
 public struct SessionStore: Sendable, Equatable {
     public let root: URL
 
+    /// The default root is `~/Library/Application Support/VoiceQuestions/sessions`.
+    /// `$VOICE_QUESTIONS_STORE_DIR` overrides it exactly (the variable names the
+    /// directory that holds per-session folders); an escape hatch for hermetic
+    /// integration tests, not for regular use (the default keeps sessions in
+    /// user-only storage outside repositories and synced folders).
     public init(root: URL? = nil) {
         if let root {
             self.root = root
+        } else if let override = ProcessInfo.processInfo
+            .environment["VOICE_QUESTIONS_STORE_DIR"], !override.isEmpty {
+            self.root = URL(fileURLWithPath: override, isDirectory: true)
         } else {
             let support = FileManager.default.urls(
                 for: .applicationSupportDirectory, in: .userDomainMask).first

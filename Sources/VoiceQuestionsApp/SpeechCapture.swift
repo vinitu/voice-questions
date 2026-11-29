@@ -571,6 +571,11 @@ enum SpeechMeter {
     }
 }
 
+/// Reference-cell box for the one-shot converter input block.
+final class OnceBox: @unchecked Sendable {
+    var done = false
+}
+
 /// Buffer-by-buffer conversion into the analyzer format, mirroring the
 /// prototype's converter.
 enum AudioConverters {
@@ -584,13 +589,13 @@ enum AudioConverters {
         guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
             return []
         }
-        var consumed = false
+        let box = OnceBox()
         _ = converter.convert(to: output, error: nil) { _, status in
-            if consumed {
+            if box.done {
                 status.pointee = .noDataNow
                 return nil
             }
-            consumed = true
+            box.done = true
             status.pointee = .haveData
             return buffer
         }

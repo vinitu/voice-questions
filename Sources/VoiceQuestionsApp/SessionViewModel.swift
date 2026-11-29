@@ -196,7 +196,7 @@ final class SessionViewModel: ObservableObject {
     /// Latest recording file for the question, if any.
     func audioFileURL(for questionID: String) -> URL? {
         guard let sessionID, let fileName = audioFileNames[questionID] ?? nil,
-              !fileName.isEmpty, let speech else { return nil }
+              !fileName.isEmpty else { return nil }
         let url = store.sessionDirectory(sessionID)
             .appendingPathComponent("audio").appendingPathComponent(fileName)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -287,7 +287,7 @@ final class SessionViewModel: ObservableObject {
             let result = buildResult()
             try validateSessionResult(result, against: input)
             try store.commitResult(result)
-            try store.appLock(sessionID).releaseIfMine()
+            store.appLock(sessionID).releaseIfMine()
             phase = .finished(result.status)
             // The interview window closes after a successful submission; the
             // CLI waiter picks the committed result up right away.

@@ -328,7 +328,7 @@ func capture<Module: SpeechModule>(
             }
         }
 
-        try try await analyzer.start(inputSequence: inputStream)
+        try await analyzer.start(inputSequence: inputStream)
         try engine.start()
 
         stderrPrint("ГОВОРИТЕ СЕЙЧАС (\(Int(seconds)) сек): \(question)")
@@ -513,11 +513,11 @@ private func runCaptureSFRS(seconds: Double, device: AVCaptureDevice, question: 
 
 func sfrsCheck() async -> Never {
     let locale = Locale(identifier: "ru-RU")
-    guard let recognizer = await SFSpeechRecognizer(locale: locale) else {
+    guard let recognizer = SFSpeechRecognizer(locale: locale) else {
         stderrPrint("SFSpeechRecognizer for ru-RU is nil (locale not supported).")
         exit(EX_UNAVAILABLE)
     }
-    let supported = await recognizer.supportsOnDeviceRecognition
+    let supported = recognizer.supportsOnDeviceRecognition
     jsonLine([
         "api": "SFSpeechRecognizer",
         "locale": "ru-RU",
