@@ -27,8 +27,8 @@ Commands:
       written atomically to the output path. The original output path is kept
       with the session, so a timed-out wait can be resumed later.
   resume <session-id> [--timeout <seconds>]
-      Find an existing session by id and wait again on its original output
-      destination, even after the invoking agent stopped waiting.
+      Find an existing session by id and wait on its original output
+      destination. Reopen an unfinished session when no interview is active.
   status <session-id>
       Print one machine-readable line describing the session state.
   --help, -h        Show this help.
@@ -269,17 +269,66 @@ func launchApp(for sessionID: UUID) async throws {
         }
     }
 
-    let process = Process()
-    process.executableURL = binary
-    process.arguments = ["--session", sessionID.uuidString]
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
-    do {
-        try process.run()
-        // The app outlives the launcher on purpose.
-    } catch {
-        throw SessionError.appNotInstalled("cannot launch \(binary.path): \(error)")
+    guard let bundleIdentifier = Bundle(url: bundle)?.bundleIdentifier else {
+        throw SessionError.appNotInstalled("missing bundle identifier in \(bundle.path)")
     }
+    if let existing = NSWorkspace.shared.runningApplications.first(where: {
+        $0.bundleIdentifier == bundleIdentifier && !$0.isTerminated
+    }) {
+        // A successful submission releases the session lock before the app
+        // process exits. Give that short termination window a chance to finish
+        // so an immediately following run does not reject a completed app.
+        let terminationDeadline = Date().addingTimeInterval(3)
+        func isExistingProcessRunning() -> Bool {
+            if kill(existing.processIdentifier, 0) == 0 { return true }
+            return errno != ESRCH
+        }
+        while isExistingProcessRunning() && Date() < terminationDeadline {
+            if cancelRequested != 0 { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if cancelRequested != 0 { return }
+        guard !isExistingProcessRunning() else {
+            throw SessionError.appNotInstalled(
+                "Voice Questions is already open without an active interview (pid \(existing.processIdentifier)); close its window and retry")
+        }
+    }
+
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.arguments = ["--session", sessionID.uuidString]
+    if let storeDirectory = ProcessInfo.processInfo.environment["VOICE_QUESTIONS_STORE_DIR"] {
+        configuration.environment = ["VOICE_QUESTIONS_STORE_DIR": storeDirectory]
+    }
+
+    let application: NSRunningApplication
+    do {
+        application = try await NSWorkspace.shared.openApplication(
+            at: bundle, configuration: configuration)
+    } catch {
+        throw SessionError.appNotInstalled("cannot open \(bundle.path): \(error)")
+    }
+
+    // LaunchServices may report a successful process launch before the app has
+    // parsed --session or claimed the session. Do not start the long wait until
+    // that attachment is visible in the shared store.
+    let deadline = Date().addingTimeInterval(30)
+    while Date() < deadline {
+        if cancelRequested != 0 { return }
+        if store.appLock(sessionID).liveHolder() != nil {
+            return
+        }
+        if let record = try? store.loadRecord(sessionID), record.state == .complete {
+            return
+        }
+        if application.isTerminated {
+            throw SessionError.appNotInstalled(
+                "Voice Questions quit before attaching to session \(sessionID.uuidString)")
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    if cancelRequested != 0 { return }
+    throw SessionError.appNotInstalled(
+        "Voice Questions launched but did not attach to session \(sessionID.uuidString)")
 }
 
 // MARK: - completion printing
@@ -375,16 +424,26 @@ func runCommand(_ arguments: [String]) async -> Never {
         exitWithFailure(.internalError(error))
     }
 
+    installSignalHandlers()
     do {
         try await launchApp(for: input.sessionID)
     } catch let error as SessionError {
+        if cancelRequested != 0 {
+            finishWaiting(.cancelled, record: record, store: store, waitLock: waitLock)
+        }
         waitLock.releaseIfMine()
         store.removeWaitingSession(input.sessionID)
         exitWithFailure(.appUnavailable(String(describing: error)))
     } catch {
+        if cancelRequested != 0 {
+            finishWaiting(.cancelled, record: record, store: store, waitLock: waitLock)
+        }
         waitLock.releaseIfMine()
         store.removeWaitingSession(input.sessionID)
         exitWithFailure(.internalError(error))
+    }
+    if cancelRequested != 0 {
+        finishWaiting(.cancelled, record: record, store: store, waitLock: waitLock)
     }
 
     print("Session \(input.sessionID.uuidString) created for \(input.questions.count) "
@@ -395,18 +454,30 @@ func runCommand(_ arguments: [String]) async -> Never {
         record: record, store: store, waitLock: waitLock)
 }
 
-func resumeCommand(_ arguments: [String]) -> Never {
-    for argument in arguments {
-        if argument != "--timeout" && argument.hasPrefix("--") {
+func resumeCommand(_ arguments: [String]) async -> Never {
+    var rawID: String?
+    var rawTimeout: String?
+    var index = 0
+    while index < arguments.count {
+        let argument = arguments[index]
+        if argument == "--timeout" {
+            guard index + 1 < arguments.count else {
+                exitWithUsage("--timeout needs a seconds argument.")
+            }
+            guard rawTimeout == nil else { exitWithUsage("--timeout may be given once.") }
+            rawTimeout = arguments[index + 1]
+            _ = parseTimeout(rawTimeout)
+            index += 2
+        } else if argument.hasPrefix("-") {
             exitWithUsage("Unknown option '\(argument)' for resume.")
+        } else {
+            guard rawID == nil else { exitWithUsage("resume needs exactly one session id.") }
+            rawID = argument
+            index += 1
         }
     }
-    let positional = arguments.filter { !$0.hasPrefix("-") }
-    guard positional.count == 1 else {
-        exitWithUsage("resume needs exactly one session id.")
-    }
-    let id = parseID(positional.first, for: "resume")
-    let timeout = parseTimeout(flagValue("--timeout", in: arguments))
+    let id = parseID(rawID, for: "resume")
+    let timeout = parseTimeout(rawTimeout)
     let store = SessionStore()
 
     let record: SessionRecord
@@ -421,11 +492,45 @@ func resumeCommand(_ arguments: [String]) -> Never {
         exitWithFailure(.internalError(error))
     }
 
+    let waitLock = store.waitLock(id)
+    do {
+        try waitLock.acquire()
+    } catch let error as SessionError {
+        if case .sessionBusy(_, let pid) = error {
+            exitWithFailure(.busy(id.uuidString, pid: pid))
+        }
+        exitWithFailure(.internalError(error))
+    } catch {
+        exitWithFailure(.internalError(error))
+    }
+
+    installSignalHandlers()
+    if record.state != .complete, store.appLock(id).liveHolder() == nil {
+        do {
+            try await launchApp(for: id)
+        } catch let error as SessionError {
+            if cancelRequested != 0 {
+                finishWaiting(.cancelled, record: record, store: store, waitLock: waitLock)
+            }
+            waitLock.releaseIfMine()
+            exitWithFailure(.appUnavailable(String(describing: error)))
+        } catch {
+            if cancelRequested != 0 {
+                finishWaiting(.cancelled, record: record, store: store, waitLock: waitLock)
+            }
+            waitLock.releaseIfMine()
+            exitWithFailure(.internalError(error))
+        }
+    }
+    if cancelRequested != 0 {
+        finishWaiting(.cancelled, record: record, store: store, waitLock: waitLock)
+    }
+
     print("Waiting again for session \(id.uuidString) "
         + "(destination \(record.outputPath), timeout \(Int(timeout))s).")
     finishWaiting(
         waitForSession(id, store: store, timeout: timeout),
-        record: record, store: store, waitLock: store.waitLock(id))
+        record: record, store: store, waitLock: waitLock)
 }
 
 func statusCommand(_ arguments: [String]) -> Never {
@@ -490,7 +595,7 @@ case "--version":
 case "run":
     await runCommand(Array(arguments.dropFirst()))
 case "resume":
-    resumeCommand(Array(arguments.dropFirst()))
+    await resumeCommand(Array(arguments.dropFirst()))
 case "status":
     statusCommand(Array(arguments.dropFirst()))
 default:

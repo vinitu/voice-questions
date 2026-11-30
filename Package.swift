@@ -12,19 +12,25 @@ let package = Package(
     ],
     targets: [
         .target(name: "VoiceQuestionsCore"),
+        .target(name: "VoiceQuestionsAppCore", dependencies: ["VoiceQuestionsCore"]),
         .executableTarget(
             name: "VoiceQuestionsCLI",
             dependencies: ["VoiceQuestionsCore"]
         ),
         .executableTarget(
             name: "VoiceQuestionsApp",
-            dependencies: ["VoiceQuestionsCore"]
+            dependencies: ["VoiceQuestionsCore", "VoiceQuestionsAppCore"]
         ),
         .executableTarget(name: "VoiceQuestionsPrototype"),
         .executableTarget(
             name: "VoiceQuestionsTestRunner",
             dependencies: ["VoiceQuestionsCore"],
             path: "Tests/VoiceQuestionsTestRunner"
+        ),
+        .executableTarget(
+            name: "VoiceQuestionsAppTestRunner",
+            dependencies: ["VoiceQuestionsAppCore", "VoiceQuestionsCore"],
+            path: "Tests/VoiceQuestionsAppTestRunner"
         ),
     ]
 )

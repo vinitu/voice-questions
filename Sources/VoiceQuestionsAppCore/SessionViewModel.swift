@@ -13,7 +13,7 @@ import VoiceQuestionsCore
 /// Interview phases mirroring the mockup:
 /// ready → starting → recording → transcribing → answer → confirm → sending
 /// (→ closed). A silent attempt returns to `ready` (retry hint).
-enum InterviewStage: Equatable {
+package enum InterviewStage: Equatable {
     case ready
     case starting
     case recording
@@ -25,49 +25,84 @@ enum InterviewStage: Equatable {
     case editing             // overlays the verb with Esc «Закончить правку»
 }
 
+/// Keeps the app lock transactional with the first session-record update.
+/// Callers can safely retry attachment if persistence fails.
+package func withSessionAppLock<T>(
+    store: SessionStore, sessionID: UUID, operation: () throws -> T
+) throws -> T {
+    let lock = store.appLock(sessionID)
+    try lock.acquire()
+    do {
+        return try operation()
+    } catch {
+        lock.releaseIfMine()
+        throw error
+    }
+}
+
 @MainActor
-final class SessionViewModel: ObservableObject {
+package final class SessionViewModel: ObservableObject {
     /// Inline failure for the hint line; no transcript text is ever stored.
-    @Published var failureHint: String = ""
-    enum InterviewPhase: Equatable {
+    @Published package var failureHint: String = ""
+    package enum InterviewPhase: Equatable {
         case loading
         case interviewing
         case finished(ResultStatus)
         case failed(String)
     }
-    @Published private(set) var phase: InterviewPhase = .loading
+    @Published package private(set) var phase: InterviewPhase = .loading
     /// Speech capture for this session; created in prepare before first use.
-    @Published var speech: SpeechCaptureController?
+    @Published package var speech: (any SpeechCapturing)?
     /// The visible stage rendered by the hint line.
-    @Published var stage: InterviewStage = .ready
+    @Published package var stage: InterviewStage = .ready
     /// Whether the user deliberately entered text editing.
-    @Published var isEditing = false
+    @Published package var isEditing = false
     /// Per-question accepted/edited texts (draft store mirrors both).
     @Published var texts: [String: String] = [:]
     /// accepted | draft | unanswered progress per question.
-    @Published var progress: [String: QuestionProgress] = [:]
-    @Published var activeIndex = 0
+    @Published package var progress: [String: QuestionProgress] = [:]
+    @Published package var activeIndex = 0
 
     private(set) var sessionID: UUID?
     private(set) var input: SessionInput?
     private(set) var outputPath: String?
     private var player: AVAudioPlayer?
+    private var closedWithoutSubmission = false
+    private var activeAttemptQuestionID: String?
+    private var speechFailureQuestionID: String?
 
-    let store = SessionStore()
-    let keyboard = KeyboardRouter()
+    let store: SessionStore
+    package let keyboard: any KeyboardRouting
+    private let makeSpeech: (SessionStore, UUID) -> any SpeechCapturing
+    private let terminate: () -> Void
+    private let resignFocus: () -> Void
 
     private var committing = false
 
+    package init(
+        store: SessionStore = SessionStore(),
+        keyboard: any KeyboardRouting = KeyboardRouter(),
+        makeSpeech: ((SessionStore, UUID) -> any SpeechCapturing)? = nil,
+        terminate: @escaping () -> Void = { NSApp.terminate(nil) },
+        resignFocus: @escaping () -> Void = { NSApp.keyWindow?.makeFirstResponder(nil) }
+    ) {
+        self.store = store
+        self.keyboard = keyboard
+        self.makeSpeech = makeSpeech ?? { SpeechCaptureController(store: $0, sessionID: $1) }
+        self.terminate = terminate
+        self.resignFocus = resignFocus
+    }
+
     // MARK: loading
 
-    func prepare(sessionID id: UUID) {
+    package func prepare(sessionID id: UUID) {
         speechDebugLog.line("prepare: start")
         do {
             let record = try store.loadRecord(id)
             speechDebugLog.line("prepare: record loaded, state=\(record.state)")
             if record.state == .complete {
                 // A committed session has nothing left to interview.
-                NSApp.terminate(nil)
+                terminate()
                 return
             }
             if let holder = store.appLock(id).liveHolder() {
@@ -86,25 +121,32 @@ final class SessionViewModel: ObservableObject {
                 switch entry?.state {
                 case .answered: mapped = .answered
                 case .draft: mapped = .draft
-                default: mapped = .unanswered // old `skipped` needs an answer
+                case .skipped: mapped = .skipped
+                default: mapped = .unanswered
                 }
                 progress[question.id] = mapped
             }
 
-            let controller = SpeechCaptureController(store: store, sessionID: id)
-            controller.persistedDeviceUID = draft.inputDeviceUID
+            let controller = makeSpeech(store, id)
+            // The interview has no device picker. Always use the current
+            // macOS default instead of restoring an unavailable old choice.
+            controller.persistedDeviceUID = nil
             controller.refreshDevices()
             controller.onTranscript = { [weak self] questionID, rawText, _ in
                 self?.applyTranscript(questionID: questionID, rawText: rawText)
+            }
+            controller.onStateChange = { [weak self] _ in
+                self?.refreshStage()
             }
             speech = controller
 
             // The interview window holds the session until it is committed:
             // take the lock and reflect it in the stored state.
-            try store.appLock(id).acquire()
-            var opened = record
-            opened.state = .drafting
-            try store.updateRecord(opened)
+            try withSessionAppLock(store: store, sessionID: id) {
+                var opened = record
+                opened.state = .drafting
+                try store.updateRecord(opened)
+            }
 
             activeIndex = firstRemainingIndex()
             sessionID = id
@@ -116,8 +158,10 @@ final class SessionViewModel: ObservableObject {
 
             selectInitialQuestion()
         } catch let error as SessionError {
+            store.appLock(id).releaseIfMine()
             phaseFailed(String(describing: error))
         } catch {
+            store.appLock(id).releaseIfMine()
             phaseFailed(String(describing: error))
         }
     }
@@ -126,55 +170,24 @@ final class SessionViewModel: ObservableObject {
         // Question 1 shows first unless an older draft sits further ahead.
         activeIndex = firstRemainingIndex()
         phase = .interviewing
+        refreshStage()
     }
 
     /// The mic-visible flag and the footer hint fields (published for the view).
-    @Published var captureActive = false
-    @Published var statusText: String = ""
-    @Published var spaceVerb: String = ""
-
-    // MARK: space helpers
-
-    /// Space на вопросе с черновиком: принять; иначе ничего.
-    func acceptCurrentIfText() {
-        guard let question = currentQuestion,
-              let currentProgress = progress[question.id],
-              currentProgress == .draft || currentProgress == .unanswered,
-              let text = texts[question.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty
-        else { return }
-        progress[question.id] = .answered
-        autosave()
-    }
-
-    // MARK: list navigation and submission
-
-    /// Click / arrow selection from the vertical list. Leaving a question
-    /// with nonempty text accepts it automatically.
-    func selectQuestion(_ index: Int) {
-        guard phase == .interviewing,
-              questions.indices.contains(index), index != activeIndex else { return }
-        acceptCurrentIfText()
-        activeIndex = index
-    }
-
-    /// The list-tail row: submit the batch to the agent right away. Unanswered
-    /// questions export as `unanswered` (status `partial`).
-    func requestSubmit() {
-        guard phase == .interviewing else { return }
-        acceptCurrentIfText()
-        commitAll()
-    }
+    @Published package var statusText: String = ""
+    @Published package var spaceVerb: String = ""
 
     // MARK: view helpers
 
-    var questions: [Question] { input?.questions ?? [] }
-    var currentQuestion: Question? { questions.indices.contains(activeIndex) ? questions[activeIndex] : nil }
+    package var questions: [Question] { input?.questions ?? [] }
+    package var currentQuestion: Question? { questions.indices.contains(activeIndex) ? questions[activeIndex] : nil }
     var totalCount: Int { questions.count }
-    var acceptedCount: Int { progress.values.filter { $0 == .answered }.count }
-    var allAccepted: Bool { !questions.isEmpty && acceptedCount == questions.count }
+    var acceptedCount: Int {
+        progress.values.filter { $0 == .answered || $0 == .skipped }.count
+    }
+    package var allAccepted: Bool { !questions.isEmpty && acceptedCount == questions.count }
 
-    var currentTranscript: String {
+    package var currentTranscript: String {
         guard let question = currentQuestion else { return "" }
         return texts[question.id] ?? ""
     }
@@ -185,18 +198,41 @@ final class SessionViewModel: ObservableObject {
     }
 
     /// Recomputes the visible stage + the footer hint from the live state.
-    func refreshStage() {
+    package func refreshStage() {
         guard phase == .interviewing else { return }
         if isEditing { stage = .editing; return }
         failureHint = failureHint.isEmpty ? "" : failureHint // stays until success
-        if allAccepted && !committing { stage = .confirm; statusText = InterviewText.confirmStatus; spaceVerb = InterviewText.submitVerb; return }
+        if allAccepted && !committing {
+            stage = .confirm
+            statusText = failureHint.isEmpty ? InterviewText.confirmStatus : failureHint
+            spaceVerb = InterviewText.submitVerb
+            return
+        }
         if committing { stage = .sending; statusText = InterviewText.sendingStatus; spaceVerb = ""; return }
         if let speech {
             switch speech.phase {
             case .starting: stage = .starting; statusText = ""; spaceVerb = InterviewText.startingVerb; return
             case .recording: stage = .recording; statusText = ""; spaceVerb = InterviewText.stopVerb; return
             case .transcribing: stage = .transcribing; statusText = InterviewText.transcribingStatus; spaceVerb = ""; return
-            case .done, .idle, .failed: break
+            case .failed(let reason):
+                if speechFailureQuestionID == nil {
+                    speechFailureQuestionID = activeAttemptQuestionID
+                }
+                let failedCurrentQuestion = speechFailureQuestionID == currentQuestion?.id
+                let hasDraft = !currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard failedCurrentQuestion && !hasDraft else {
+                    if failureHint == reason { failureHint = "" }
+                    break
+                }
+                failureHint = reason
+                if !hasDraft {
+                    stage = .emptyAfterAttempt
+                    statusText = reason
+                    spaceVerb = reason.hasPrefix("Речь не распознана")
+                        ? InterviewText.retryVerb : InterviewText.startingVerb
+                    return
+                }
+            case .done, .idle: break
             }
         }
         let draft = currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -225,7 +261,9 @@ final class SessionViewModel: ObservableObject {
     // MARK: Space state machine
 
     func handleSpace() {
-        guard phase == .interviewing, !isEditing, let speech else { return }
+        guard !closedWithoutSubmission,
+              phase == .interviewing, !isEditing, let speech else { return }
+
         let capturePhase = speech.phase
 
         switch capturePhase {
@@ -243,19 +281,25 @@ final class SessionViewModel: ObservableObject {
 
         if committing { return }
 
+        // The confirmation state points at the first remaining index, which is
+        // zero when every answer is accepted. Submit before looking at that
+        // question's text; otherwise its accepted answer swallows final Space.
+        if allAccepted {
+            commitAll()
+            return
+        }
         let draft = currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         if !draft.isEmpty {                    // phase: answer
             acceptCurrentAndAdvance()
             return
         }
-        if allAccepted {                        // everything accepted → confirm/sending
-            commitAll()
-            return
-        }
         // silence/empty — the mock's `empty` phase: retry the capture
         failureHint = ""
         statusText = ""
-        speech.startRecording(questionID: currentQuestion?.id ?? "")
+        let questionID = currentQuestion?.id ?? ""
+        activeAttemptQuestionID = questionID
+        speechFailureQuestionID = nil
+        speech.startRecording(questionID: questionID)
         refreshStage()
     }
 
@@ -263,10 +307,16 @@ final class SessionViewModel: ObservableObject {
     /// immediately (never wait for the next Space).
     private func applyTranscript(questionID: String, rawText: String) {
         let cleaned = TranscriptCleaner.clean(rawText)
-        guard questions.contains(where: { $0.id == questionID }),
+        guard !closedWithoutSubmission,
+              questions.contains(where: { $0.id == questionID }),
               progress[questionID] != .answered else { return }
+        activeAttemptQuestionID = questionID
         texts[questionID] = cleaned
         progress[questionID] = cleaned.isEmpty ? .unanswered : .draft
+        if !cleaned.isEmpty {
+            failureHint = ""
+            speechFailureQuestionID = nil
+        }
         autosave()
         refreshStage()
     }
@@ -282,7 +332,11 @@ final class SessionViewModel: ObservableObject {
               !text.isEmpty
         else { return }
         progress[question.id] = .answered
-        autosave()
+        guard autosave() else {
+            progress[question.id] = currentProgress
+            refreshStage()
+            return
+        }
         activeIndex = firstRemainingIndex()
         failureHint = ""
         if allAccepted {
@@ -304,32 +358,54 @@ final class SessionViewModel: ObservableObject {
     // MARK: editing
 
     /// The editor binding: manual edits land as the draft text.
-    func editDraft(_ text: String) {
-        guard isEditing, let question = currentQuestion,
-              progress[question.id] != .answered else { return }
+    package func editDraft(_ text: String) {
+        guard !closedWithoutSubmission, isEditing, !(speech?.phase.isBusy ?? false),
+              let question = currentQuestion else { return }
         texts[question.id] = text
         progress[question.id] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? .unanswered : .draft
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            failureHint = ""
+            speechFailureQuestionID = nil
+        }
         autosave()
     }
 
-    func enterEditing() {
-        guard phase == .interviewing else { return }
+    package func enterEditing() {
+        guard !closedWithoutSubmission, phase == .interviewing,
+              !(speech?.phase.isBusy ?? false) else { return }
         isEditing = true
         stage = .editing
         // The editor view picks the focus up from isEditing (FocusState).
     }
 
-    func leaveEditing() {
+    package func leaveEditing() {
+        guard !closedWithoutSubmission else { return }
         isEditing = false
-        NSApp.keyWindow?.makeFirstResponder(nil)
+        resignFocus()
         refreshStage()
+    }
+
+    /// Closing or quitting keeps the latest autosaved draft and makes the
+    /// session attachable again without committing a result.
+    package func closeWithoutSubmitting() {
+        guard !closedWithoutSubmission else { return }
+        closedWithoutSubmission = true
+        keyboard.remove()
+        speech?.onTranscript = nil
+        speech?.onStateChange = nil
+        speech?.cancelRecording()
+        speech?.endRunCleanup()
+        if let sessionID {
+            store.appLock(sessionID).releaseIfMine()
+        }
     }
 
     // MARK: draft persistence
 
-    private func autosave() {
-        guard let sessionID else { return }
+    @discardableResult
+    private func autosave() -> Bool {
+        guard let sessionID else { return false }
         var draft = SessionDraft(sessionID: sessionID)
         draft.inputDeviceUID = speech?.persistedDeviceUID
         for question in questions {
@@ -342,8 +418,10 @@ final class SessionViewModel: ObservableObject {
         }
         do {
             try store.saveDraft(draft)
+            return true
         } catch {
-            phaseFailed(String(describing: error))
+            failureHint = "Не удалось сохранить черновик. Проверьте доступное место и повторите."
+            return false
         }
     }
 
@@ -363,9 +441,11 @@ final class SessionViewModel: ObservableObject {
     // MARK: commit
 
     func commitAll() {
-        guard let sessionID, !committing else { return }
+        guard let sessionID, !committing, allAccepted else { return }
         committing = true
         stage = .sending
+        statusText = InterviewText.sendingStatus
+        spaceVerb = ""
         do {
             let input = try store.loadInput(sessionID)
             let result = buildResult()
@@ -377,13 +457,14 @@ final class SessionViewModel: ObservableObject {
             phase = .finished(result.status)
             try? FileManager.default.removeItem(
                 at: store.sessionDirectory(sessionID).appendingPathComponent("audio"))
-            NSApp.terminate(nil)
+            terminate()
         } catch {
             committing = false
             stage = .confirm
             phase = .interviewing
             speechDebugLog.line("commit FAILED: \(error)")
             failureHint = "Отправка не удалась. Пробел — повторить."
+            refreshStage()
         }
     }
 
@@ -396,51 +477,54 @@ final class SessionViewModel: ObservableObject {
             if progress[question.id] == .answered, !text.isEmpty {
                 return ResultItem(question: question, answerState: .answered, answerText: text)
             }
+            if progress[question.id] == .skipped {
+                return ResultItem(question: question, answerState: .skipped, answerText: nil)
+            }
             return ResultItem(question: question, answerState: .unanswered, answerText: nil)
         }
+        let status: ResultStatus = items.contains(where: { $0.answerState == .unanswered })
+            ? .partial : .submitted
         return SessionResult(
             schemaVersion: exchangeSchemaVersion, sessionID: sessionID,
-            status: .submitted, items: items)
+            status: status, items: items)
     }
 }
 
 /// Per-question progress for the interview flow.
-enum QuestionProgress: String, Codable, Equatable, Sendable {
+package enum QuestionProgress: String, Codable, Equatable, Sendable {
     case unanswered
     case draft
     case answered
     case skipped
 
-    var symbol: String {
+    package var symbol: String {
         switch self {
-        case .unanswered: return "circle"
-        case .draft: return "circle.dotted"
+        case .unanswered, .draft: return "circle"
         case .answered, .skipped: return "checkmark.circle.fill"
         }
     }
 
-    var label: String {
+    package var label: String {
         switch self {
-        case .unanswered: return "Без ответа"
-        case .draft: return "Черновик"
-        case .answered: return "Отвечено"
+        case .unanswered, .draft: return "Не отвечен"
+        case .answered: return "Отвечен"
         case .skipped: return "Пропущен"
         }
     }
 }
 
 /// Hint-line texts, mirroring the mockup verbs.
-enum InterviewText {
-    static let spaceKey = "Пробел"
-    static let escKey = "Esc"
+package enum InterviewText {
+    package static let spaceKey = "Пробел"
+    package static let escKey = "Esc"
     static let startingVerb = "Начать запись"
     static let stopVerb = "Остановить запись"
     static let acceptVerb = "Принять и продолжить"
     static let acceptLastVerb = "Принять ответ"
-    static let submitVerb = "Отправить всё агенту"
+    package static let submitVerb = "Отправить все ответы агенту"
     static let retryVerb = "Записать заново"
-    static let finishEditingVerb = "Закончить правку"
-    static let recordingLabel = "Запись"
+    package static let finishEditingVerb = "Закончить правку"
+    package static let recordingLabel = "Запись"
     static let transcribingStatus = "Распознаём…"
     static let confirmStatus = "Все ответы готовы"
     static let sendingStatus = "Отправляем…"

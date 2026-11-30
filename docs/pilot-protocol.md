@@ -9,14 +9,14 @@ Target: 2026-12-06 12:00 Europe/Warsaw. Prerequisite: the acceptance battery
   it as a version-1 session JSON with `session_id` and stable ids that map back to the PKM
   source notes. Real question text may leave the checkout only through the CLI input file kept
   outside the repository.
-- Rehearse once with [Examples/acceptance-30.json](../Examples/acceptance-30.json).
+- Rehearse once with [Examples/acceptance-30.json](../Examples/acceptance-30.json) and the Space-only flow in [acceptance-checklist.md](acceptance-checklist.md).
 - Decide where the result lands (e.g. `~/Desktop/pilot-<date>.json`) — outside the checkout.
 
 ## The run
 
 1. `voice-questions run --input <pilot.json> --output ~/Desktop/pilot-<date>.json`
-2. Answer with voice where natural; review every transcript before accepting.
-3. Submit (partial is allowed; note which questions stayed unanswered and why).
+2. Answer with voice where natural. For each answer, stop capture, review or correct the transcript, then press Space to accept it.
+3. Send the batch with the final Space after all answers are accepted. If the user cannot finish, close the window and resume the saved draft later; do not submit a partial batch from the interview window.
 
 ## After the run — source and replay checks
 

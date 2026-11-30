@@ -66,6 +66,7 @@ test: build
 		"$$cli" --help | grep -F 'Usage: voice-questions'; \
 		test "$$("$$cli" --version)" = "voice-questions $$version"; \
 	$(SWIFT_ENV) $(SWIFT) run VoiceQuestionsTestRunner; \
+	$(SWIFT_ENV) $(SWIFT) run VoiceQuestionsAppTestRunner; \
 		exit_code=0; "$$cli" unknown >/dev/null 2>&1 || exit_code=$$?; \
 		test "$$exit_code" -eq 64; \
 	scripts/integration-test.sh "$$cli"

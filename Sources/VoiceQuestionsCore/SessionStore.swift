@@ -21,7 +21,16 @@ public enum AtomicFile {
                 "cannot create temporary file at '\(temporaryURL.path)'")
         }
         do {
+            // Set the mode before the atomic rename so a permission error can
+            // never be reported after the destination has already changed.
+            try FileManager.default.setAttributes(
+                [.posixPermissions: permissions], ofItemAtPath: temporaryURL.path)
             if FileManager.default.fileExists(atPath: url.path) {
+                // replaceItemAt may preserve the destination's old permissions.
+                // Tighten them before replacement instead of changing them
+                // after the atomic commit.
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: permissions], ofItemAtPath: url.path)
                 _ = try FileManager.default.replaceItemAt(url, withItemAt: temporaryURL)
             } else {
                 try FileManager.default.moveItem(at: temporaryURL, to: url)
@@ -278,7 +287,11 @@ public struct SessionStore: Sendable, Equatable {
             throw SessionError.storeError("session is marked complete but has no result file")
         }
         let input = try loadInput(record.sessionID)
-        try validateSessionResult(result, against: input)
+        // Older app builds emitted `submitted` for a batch that could still
+        // contain unanswered items. Preserve export compatibility for those
+        // already completed sessions; new commits remain strict.
+        try validateSessionResult(
+            result, against: input, allowLegacySubmittedUnanswered: true)
 
         guard !FileManager.default.fileExists(atPath: destination.path) else {
             throw SessionError.outputExists(destination.path)

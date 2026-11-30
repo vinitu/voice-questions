@@ -6,6 +6,28 @@ public let exchangeSchemaVersion: Int = 1
 /// The only supported interview locale in schema version 1.
 public let supportedLocale: String = "ru-RU"
 
+private struct AnyCodingKey: CodingKey {
+    let stringValue: String
+    let intValue: Int?
+    init?(stringValue: String) { self.stringValue = stringValue; intValue = nil }
+    init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
+}
+
+/// KeyedDecodingContainer.allKeys contains only keys already known to its
+/// CodingKeys type. Decode once with dynamic keys to enforce the documented
+/// strict schema instead of silently accepting unknown fields.
+private func rejectUnknownKeys<Keys: CodingKey & CaseIterable>(
+    from decoder: Decoder, as type: Keys.Type
+) throws {
+    let container = try decoder.container(keyedBy: AnyCodingKey.self)
+    let unknown = container.allKeys.map(\.stringValue).filter { Keys(stringValue: $0) == nil }
+    guard unknown.isEmpty else {
+        throw DecodingError.dataCorrupted(.init(
+            codingPath: decoder.codingPath,
+            debugDescription: "Unknown fields: \(unknown.sorted().joined(separator: ", "))"))
+    }
+}
+
 // MARK: - Input models
 
 /// A selectable option attached to a question.
@@ -24,6 +46,7 @@ public struct QuestionChoice: Codable, Equatable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        try rejectUnknownKeys(from: decoder, as: CodingKeys.self)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard container.allKeys.count == CodingKeys.allCases.count,
               let id = try container.decodeIfPresent(String.self, forKey: .id),
@@ -74,8 +97,9 @@ public struct Question: Codable, Equatable, Sendable {
     /// Strict decoding: unknown keys are rejected so an older agent cannot smuggle
     /// data this schema silently ignores.
     public init(from decoder: Decoder) throws {
+        try rejectUnknownKeys(from: decoder, as: CodingKeys.self)
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        guard container.allKeys.count <= CodingKeys.allCases.count,
+        guard Set(container.allKeys).isSubset(of: Set(CodingKeys.allCases)),
               let id = try container.decodeIfPresent(String.self, forKey: .id),
               let prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
         else {
@@ -124,6 +148,7 @@ public struct SessionInput: Codable, Equatable, Sendable {
 
     /// Strict decoding: unknown top-level keys are rejected.
     public init(from decoder: Decoder) throws {
+        try rejectUnknownKeys(from: decoder, as: CodingKeys.self)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard container.allKeys.count == CodingKeys.allCases.count,
               let schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion),
@@ -182,6 +207,7 @@ public struct ResultItem: Codable, Equatable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        try rejectUnknownKeys(from: decoder, as: CodingKeys.self)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard container.allKeys.count == CodingKeys.allCases.count,
               let question = try container.decodeIfPresent(Question.self, forKey: .question),

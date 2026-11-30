@@ -1,75 +1,32 @@
-# Acceptance battery — how to run it solo
+# Acceptance battery
 
-The whole interactive MVP battery is one command plus this checklist. Run it from the repository
-root when you have ~15 minutes and the microphone free. Nothing here touches real data: the
-fixture is synthetic, the result lands on your Desktop and you can delete it afterwards.
+Run `make check` first. The interactive checks below use the synthetic batch in `Examples/acceptance-30.json`; keep all session files and results outside the checkout. Start with no Voice Questions window open. Before `make acceptance N=2`, make sure `~/Desktop/voice-questions-acceptance.json` does not exist.
 
 ```sh
-make acceptance
+make acceptance N=2
 ```
 
-The terminal prints `Session <uuid> created …` — keep the window (and that uuid) until the end.
+The signed app opens one window and brings it forward. Keep the session ID printed by the CLI.
 
-## Phase 1 — typed flow (questions 1–10)
+## Two-question Space flow
 
-1. `make acceptance` — **the window takes focus on its own**; no click needed.
-2. Type a short answer into the editor; the list badge turns to «Черновик».
-3. `Принять и далее` (`⌘↩`) — badge turns green («Отвечено»), the app moves on.
-4. `↓`/`↑` (or `⌘↓`/`⌘↑` even inside the editor) move between questions; the sidebar list has
-   the same behavior when focused.
-5. For one of the questions press `Пропустить` (`⌘⇧→`) — badge «Пропущен».
-6. Click an answered question, press `Переписать`, edit, accept again — green state returns.
-7. On a later question **hold SPACE** — recording starts on that question (the caret is not in
-   the editor); speak; release — «Стоп» behavior (stop → transcribe → draft). Space inside the
-   editor keeps typing spaces.
-8. The sidebar's last row, «Отправить всё агенту», opens the partial-confirm dialog (or submits
-   right away when nothing is outstanding) — use it at the very end of phase 4 instead of «Обзор
-   и отправка».
+1. Confirm the ordered list is on the left with no heading or count. The current prompt and answer area are on the right with no question number.
+2. Press Space to start recording. The current row shows the microphone and `Запись` only after capture becomes active.
+3. Press Space to stop. Wait for the transcript. The row stays `Не отвечен` until the next Space accepts the text.
+4. Press Space to accept and advance. Repeat steps 2–4 for the second question. Accepted rows show `Отвечен`.
+5. Confirm `Все ответы готовы` appears in the same window, with both rows still visible and no output file yet.
+6. Confirm the final `Отправить все ответы агенту` row becomes highlighted after both answers are accepted. Press Space once. The window closes, the CLI exits 0, and the result has `status: submitted`, both accepted answers, the same session ID and the original question fields in input order.
 
-## Phase 2 — voice flow (questions 11–20)
+## Recovery and boundaries
 
-7. Toolbar: the named device list shows the system default (Insta360 Link 2 Pro); the meter bar
-   reacts when you speak.
-8. Press `Записать` — the button becomes a red `Стоп` with «Запись… N c». Speak 1–2 sentences.
-9. Press `Стоп` — «Распознаём…» then the transcript appears in the editor as a draft with
-   «Готово (DictationTranscriber)». Fix anything odd, `Принять и далее`.
-10. Press `Перезаписать` from the `⋯` menu while a draft exists — the new recording must not
-    replace an accepted answer on an answered (green) question until «Переписать».
-11. `Воспроизвести запись` from `⋯` plays the audio of the current question.
-12. One silent run: start and stop with no speech — the failure message must offer
-    перезапись/текст/пропуск, and accepted answers elsewhere stay intact.
+- Start a session, enter a synthetic typed answer, close the app before submission, and confirm no output was written. Run `voice-questions resume <session-id>` and confirm the draft returns.
+- In a test session, submit attempts before all answers are accepted must not create a result. The ordinary interface offers no partial-submit control.
+- Hold Space through a key repeat; it must trigger one action. A Space press during transcription must not accept text that arrives afterwards. The answer editor stays unavailable during recording/transcription; a late transcript must not overwrite typed text.
+- In a synthetic or silent recording, confirm the current question remains active and can be retried or answered by typing.
+- Verify Escape exits deliberate editing, while Space inside the answer editor inserts a space.
+- Verify a live session cannot be opened by a second app or CLI writer. Verify `resume` reopens a closed draft and uses the original output destination.
+- Check permission denial and microphone removal on the signed app. Record any permission prompt after rebuilding.
 
-## Phase 3 — interruption (around question 20)
+## Evidence
 
-13. While a draft exists, quit the app (`⌘Q`). Nothing is submitted; no output file appears on
-    the Desktop.
-14. Resume: `voice-questions resume <uuid>` — the app reopens, drafts and the chosen device are
-    intact.
-15. Launch `make acceptance` again? No — it would refuse with exit 73 (`session already exists`);
-    that refusal is the correct behavior.
-
-## Phase 4 — review and submit (questions 21–30)
-
-16. Answer the tail by typing (fast).
-17. `Обзор и отправка` (`⌘↩`) — or the list's last row «Отправить всё агенту»: the review lists
-    all 30 questions with states; the summary shows counts and warns about a partial submit.
-18. `Отправить результат` — confirm partial. The window closes on its own; the CLI in the
-    terminal exits 0 and prints `Session … partial: answered N, skipped M, unanswered K`.
-19. Open `~/Desktop/voice-questions-acceptance.json`: `schema_version`, matching `session_id`,
-    `status: partial`, 30 items in the source order, `answer_text` only for `answered`.
-
-## Notes to record (fill in while going)
-
-| Check | Result |
-|---|---|
-| Same-build relaunch re-prompted the mic? | |
-| Rebuild after relaunch re-prompted? | |
-| Device switch mid-list worked (if tried)? | |
-| Dictation quality: any meaningful corrections? | |
-| Silent-capture message offered typing/retry/skip? | |
-| Quit + resume restored drafts and device? | |
-| Wall time | |
-
-The battery doubles as the plan's acceptance items 1–3. Record the outcome in
-`docs/prototype-evidence.md` (or a follow-up note next to it) and let the agent update the
-milestone status.
+Record the app build and macOS version, whether permission prompts reappeared, whether capture and transcription worked offline, and any recovery failures. Do not place real questions, transcripts, recordings or session state in this repository.

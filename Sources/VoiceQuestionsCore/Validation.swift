@@ -213,7 +213,8 @@ public func loadSessionInput(from url: URL, limits: InputLimits = .standard) thr
 
 /// Checks that a result belongs to its session and preserves the source order.
 public func validateSessionResult(
-    _ result: SessionResult, against input: SessionInput
+    _ result: SessionResult, against input: SessionInput,
+    allowLegacySubmittedUnanswered: Bool = false
 ) throws {
     guard result.schemaVersion == exchangeSchemaVersion else {
         throw ValidationError.unsupportedSchemaVersion(result.schemaVersion)
@@ -244,5 +245,17 @@ public func validateSessionResult(
             throw SessionError.resultShapeMismatch(
                 detail: "the \(item.answerState.rawValue) item '\(question.id)' carries text")
         }
+    }
+
+    let hasUnanswered = result.items.contains { $0.answerState == .unanswered }
+    switch result.status {
+    case .submitted where hasUnanswered && !allowLegacySubmittedUnanswered:
+        throw SessionError.resultShapeMismatch(
+            detail: "a submitted result cannot contain unanswered items")
+    case .partial where !hasUnanswered:
+        throw SessionError.resultShapeMismatch(
+            detail: "a partial result must contain at least one unanswered item")
+    default:
+        break
     }
 }

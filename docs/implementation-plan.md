@@ -8,7 +8,7 @@ The product contract and acceptance requirements are in [requirements.md](requir
 
 ## Current State
 
-As of 2026-11-29, the public Swift starter is available at commit `8c09311`. It builds the app and CLI, has a stable bundle identifier and microphone usage descriptions, and includes synthetic exchange examples. The microphone, speech, session exchange, interview UI, pilot, and shared skill are not yet implemented or verified.
+As of 2026-11-30, the shared exchange, CLI, signed app, speech pipeline, session recovery, and one-window Space interview are implemented. The detailed interview UI target is in the [space-only interview plan](space-only-interview-plan.md). Interactive Mac checks, the supervised pilot, and the shared agent skill remain to be completed.
 
 ## Start Here
 
@@ -47,12 +47,11 @@ Target: part of the MVP milestone on 2026-12-02 18:30; begin after the prototype
 
 Target: MVP milestone on 2026-12-02 18:30.
 
-- Build the ordered question list, progress count, context and choices, editable answer, keyboard navigation, and visible answered, draft, skipped, and unanswered states.
-- Add autosave, review of the complete batch, explicit partial submission, resume after app or launcher exit, and explicit discard.
-- Pass an ordered 30-question synthetic fixture through the normal CLI-to-app path and back, including an interrupted draft. A new recording or transcript must not replace an accepted answer before the user accepts it.
-- After the typed exchange works, add AVFoundation device selection, input meter, recording status and elapsed time, playback, re-recording, and the speech engine chosen in step 1.
-- Bind each capture and transcription to its question and recording IDs. Test permission denial, silent input, device loss, rapid navigation, re-recording, late transcription, cancel, quit, resume, partial submission, and session isolation.
-- Build locally with ad hoc signing and no Apple developer account. Extend `make check` to run the Swift tests and verify the signed app. Run the interactive Mac checks in [requirements.md](requirements.md) and review with the repository RevMux profile using synthetic data.
+- Follow the current one-window interface and sequential Space flow in the [space-only interview plan](space-only-interview-plan.md): read-only ordered list on the left, active question on the right, and no counters or question-selection controls.
+- Show the four requested row statuses. Use Space to start, stop, accept and advance; the final Space sends only after all answers have been accepted. Keep correction in the same answer field and reserve Escape for leaving editing.
+- Preserve question IDs, order, source references, accepted answers and drafts. Keep reading old partial results for protocol compatibility, but do not create a partial result from the current interview.
+- Keep keyboard, state-machine, storage, and CLI recovery behavior covered in `make check`. Include failed draft writes, repeated key events, incomplete-submit blocking, resume of a closed draft, and one-time commit behavior.
+- Run the interactive Mac checks in [requirements.md](requirements.md) and review with the repository RevMux profile using synthetic data.
 
 ### 4. Run the supervised local pilot
 
@@ -69,7 +68,7 @@ Target: 2026-12-07 18:30 Europe/Warsaw, after the pilot.
 
 - Add the canonical `skills/voice-questions/SKILL.md` around the verified CLI.
 - Document discovery of that shared source under `.agents/skills/` for Codex and `.claude/skills/` for Claude Code, plus installation from this repository.
-- Verify explicit invocation in both agents with one accepted answer, one skipped question, and recovery after an interrupted wait. The skill keeps the session ID and returns reviewed answers to the same task.
+- Verify explicit invocation in both agents with a fully accepted batch and recovery after an interrupted wait. The skill keeps the session ID and returns accepted answers to the same task.
 
 ## Decision Gates
 
@@ -79,8 +78,8 @@ Target: 2026-12-07 18:30 Europe/Warsaw, after the pilot.
 ## Completion Evidence
 
 - `make check` passes from a clean checkout; the app launches with local ad hoc signing and no Apple developer account.
-- A synthetic 30-question batch completes the normal CLI-to-app path with IDs, order, source references, accepted answers, skips, partial submission, and draft recovery intact.
-- Interactive checks cover microphone choice and levels, permissions on the same build and after rebuilding, denial, disconnection, silent input, re-recording, late results, cancellation, quit and resume, repeated launches, and session isolation.
+- A synthetic batch completes the normal CLI-to-app path with IDs, order, source references, accepted answers, and draft recovery intact.
+- Interactive checks cover the Space-only flow, permission behavior on the same build and after rebuilding, denial, disconnection, silent input, consecutive recordings, late results, cancellation, quit and resume, repeated launches, and session isolation.
 - Ten natural Russian answers of up to 30 seconds are measured offline with language assets ready. The proposed target is a median stop-to-text time of at most 5 seconds and at least 8 of 10 answers needing no meaningful correction. Report names, dates, and negations separately; the user must review the text before submission.
 - The supervised pilot passes source and replay checks. The shared skill passes discovery, answer, skip, and interrupted-wait recovery in both supported agents.
 - The project evidence note records the tested Mac, macOS and Swift versions, speech model and asset state, measured results, implemented commit, and open limitations.

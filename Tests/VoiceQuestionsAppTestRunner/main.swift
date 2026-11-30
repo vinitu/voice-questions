@@ -1,0 +1,742 @@
+import Foundation
+@testable import VoiceQuestionsAppCore
+import VoiceQuestionsCore
+
+/// Framework-free MainActor tests for the real interview view model. Speech,
+/// keyboard and process termination are fakes; session storage is a temporary
+/// on-disk store, so persistence and result validation are still exercised.
+final class Harness {
+    nonisolated(unsafe) static var checks = 0
+    nonisolated(unsafe) static var failures = 0
+
+    static func check(_ condition: @autoclosure () -> Bool, _ why: String,
+                      file: StaticString = #filePath, line: UInt = #line) {
+        checks += 1
+        if !condition() {
+            failures += 1
+            print("FAIL \(file):\(line) — \(why)")
+        }
+    }
+}
+
+@MainActor
+final class FakeSpeech: SpeechCapturing {
+    var phase: SpeechPhase = .idle {
+        didSet { onStateChange?(phase) }
+    }
+    var persistedDeviceUID: String?
+    var recordingQuestionID: String?
+    var onTranscript: ((String, String, String) -> Void)?
+    var onStateChange: ((SpeechPhase) -> Void)?
+
+    var refreshCount = 0
+    var startedQuestionIDs: [String] = []
+    var queuedStopCount = 0
+    var stopCount = 0
+    var cancelCount = 0
+    var cleanupCount = 0
+
+    func refreshDevices() { refreshCount += 1 }
+    func startRecording(questionID: String) {
+        startedQuestionIDs.append(questionID)
+        recordingQuestionID = questionID
+        phase = .starting
+    }
+    func requestStopForCurrentAttempt() { queuedStopCount += 1 }
+    func stopRecording() {
+        stopCount += 1
+        phase = .transcribing
+    }
+    func cancelRecording() { cancelCount += 1; phase = .idle }
+    func endRunCleanup() { cleanupCount += 1 }
+}
+
+@MainActor
+final class FakeKeyboard: KeyboardRouting {
+    var onSpace: (() -> Void)?
+    var onEscape: (() -> Void)?
+    var installCount = 0
+    var removeCount = 0
+    func install() { installCount += 1 }
+    func remove() { removeCount += 1 }
+}
+
+@MainActor
+final class AppFixture {
+    let temp: URL
+    let store: SessionStore
+    let input: SessionInput
+    let speech = FakeSpeech()
+    let keyboard = FakeKeyboard()
+    let terminationCounter: TerminationCounter
+    let model: SessionViewModel
+
+    init(questions: [Question]? = nil, prepare: Bool = true) throws {
+        temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vq-app-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        store = SessionStore(root: temp)
+        input = SessionInput(
+            schemaVersion: 1, sessionID: UUID(), locale: "ru-RU",
+            questions: questions ?? [
+                Question(id: "q1", prompt: "Synthetic question 1", context: "Synthetic context",
+                         choices: [QuestionChoice(id: "a", label: "First")], sourceRef: "synthetic/q1"),
+                Question(id: "q2", prompt: "Synthetic question 2"),
+            ])
+        _ = try store.createSession(
+            input: input, inputPath: "synthetic", outputPath: temp.appendingPathComponent("out.json").path)
+
+        let terminationCounter = TerminationCounter()
+        self.terminationCounter = terminationCounter
+        model = SessionViewModel(
+            store: store, keyboard: keyboard,
+            makeSpeech: { [speech] _, _ in speech },
+            terminate: { terminationCounter.count += 1 }, resignFocus: {})
+        if prepare { model.prepare(sessionID: input.sessionID) }
+    }
+
+    func transcript(_ questionID: String, _ text: String, phase: SpeechPhase = .done(engine: "fake")) {
+        speech.phase = .transcribing
+        speech.onTranscript?(questionID, text, "fake")
+        speech.phase = phase
+    }
+
+    func addAudio() throws {
+        let audio = store.sessionDirectory(input.sessionID).appendingPathComponent("audio")
+        try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+        try Data("synthetic".utf8).write(to: audio.appendingPathComponent("sample.caf"))
+    }
+
+    func cleanup() {
+        keyboard.remove()
+        store.appLock(input.sessionID).releaseIfMine()
+        try? FileManager.default.removeItem(at: temp)
+    }
+}
+
+final class TerminationCounter {
+    var count = 0
+}
+
+@MainActor
+func testCompleteVoiceStateMachineAndFinalSpace() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+    let speech = fixture.speech
+
+    Harness.check(model.phase == .interviewing, "prepared session is interactive")
+    Harness.check(model.stage == .ready
+        && model.statusText.isEmpty
+        && model.spaceVerb == InterviewText.startingVerb,
+        "the first open window already shows its Space hint")
+    Harness.check(fixture.keyboard.installCount == 1, "keyboard installed once")
+    Harness.check(speech.refreshCount == 1, "speech devices refreshed once")
+    let attachedRecord = try fixture.store.loadRecord(fixture.input.sessionID)
+    Harness.check(attachedRecord.state == .drafting,
+                  "app attach records drafting")
+
+    model.handleSpace()
+    Harness.check(speech.startedQuestionIDs == ["q1"], "first Space starts q1")
+    let resultBeforeRecording = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(resultBeforeRecording == nil,
+                  "starting the first answer cannot submit the batch")
+    model.handleSpace()
+    Harness.check(speech.queuedStopCount == 1, "Space during startup queues stop")
+
+    speech.phase = .recording(elapsed: 1)
+    Harness.check(model.stage == .recording && model.spaceVerb == InterviewText.stopVerb,
+                  "speech phase changes immediately update the observable interview stage")
+    model.handleSpace()
+    Harness.check(speech.stopCount == 1, "Space stops live capture")
+    model.handleSpace()
+    Harness.check(speech.stopCount == 1, "Space during transcription is ignored")
+
+    fixture.transcript("q1", "Первый ответ  {\n}")
+    Harness.check(model.texts["q1"] == "Первый ответ", "transcript is cleaned")
+    Harness.check(model.progress["q1"] == .draft, "transcript arrives as draft")
+    Harness.check(model.stage == .answer && model.spaceVerb == InterviewText.acceptVerb,
+                  "transcription completion refreshes the Space hint")
+    let savedDraft = try fixture.store.loadDraft(fixture.input.sessionID)
+    Harness.check(savedDraft.entries["q1"]?.state == .draft,
+                  "transcript autosaves before acceptance")
+
+    model.handleSpace()
+    Harness.check(model.progress["q1"] == .answered && model.activeIndex == 1,
+                  "accept advances to q2")
+
+    fixture.transcript("q2", "Второй ответ")
+    try fixture.addAudio()
+    model.handleSpace()
+    Harness.check(model.allAccepted && model.stage == .confirm && model.activeIndex == 0,
+                  "last acceptance enters confirmation at index zero")
+    let beforeConfirmation = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(beforeConfirmation == nil,
+                  "confirmation has not committed yet")
+
+    model.handleSpace()
+    Harness.check(model.phase == .finished(.submitted), "final Space commits submitted result")
+    let result = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(result?.status == .submitted && result?.items.count == 2,
+                  "submitted result contains both items")
+    Harness.check(result?.items.allSatisfy { $0.answerState == .answered } == true,
+                  "both items are answered")
+    Harness.check(result?.items.map(\.question) == fixture.input.questions,
+                  "result preserves every original question and input order")
+    Harness.check(result?.items.first?.question.sourceRef == "synthetic/q1"
+        && result?.items.first?.answerText == "Первый ответ",
+        "source reference and cleaned accepted answer survive submission")
+    Harness.check(!FileManager.default.fileExists(
+        atPath: fixture.store.sessionDirectory(fixture.input.sessionID).appendingPathComponent("audio").path),
+        "commit removes local audio")
+    Harness.check(fixture.store.appLock(fixture.input.sessionID).liveHolder() == nil,
+                  "successful commit releases the app lock")
+    model.handleSpace()
+    let resultAfterRepeatedSpace = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(resultAfterRepeatedSpace == result
+        && fixture.terminationCounter.count == 1,
+        "a later Space cannot commit or terminate a second time")
+}
+
+@MainActor
+func testIncompleteBatchCannotSubmit() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    fixture.transcript("q1", "Принятый ответ")
+    model.handleSpace()
+    fixture.transcript("q2", "Ещё черновик")
+
+    Harness.check(model.progress["q2"] == .draft, "transcript remains an unaccepted draft")
+    model.commitAll()
+
+    let result = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(result == nil && model.phase == .interviewing,
+                  "an unanswered or unaccepted draft blocks submission")
+    model.handleSpace()
+    Harness.check(model.allAccepted, "the draft must be explicitly accepted first")
+    model.handleSpace()
+    let submitted = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(model.phase == .finished(.submitted)
+        && submitted?.items.allSatisfy { $0.answerState == .answered } == true,
+        "only a complete batch is submitted")
+}
+
+@MainActor
+func testEditingAcceptedAnswerRequiresReacceptance() throws {
+    let fixture = try AppFixture(questions: [Question(id: "q1", prompt: "Synthetic question")])
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    fixture.transcript("q1", "Original answer")
+    model.handleSpace()
+    Harness.check(model.allAccepted && model.stage == .confirm,
+                  "one accepted answer reaches the final state")
+
+    model.enterEditing()
+    model.editDraft("Corrected answer")
+    Harness.check(model.progress["q1"] == .draft && !model.allAccepted,
+                  "editing an accepted answer demotes it to a draft")
+    model.leaveEditing()
+    Harness.check(model.stage == .answer,
+                  "the corrected answer returns to the acceptance stage")
+
+    model.handleSpace()
+    Harness.check(model.allAccepted && model.stage == .confirm,
+                  "the corrected answer must be accepted again")
+    model.handleSpace()
+    let result = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(result?.items.first?.answerText == "Corrected answer",
+                  "submission contains the corrected, reaccepted text")
+}
+
+@MainActor
+func testSpaceDoesNotSubmitWhileCaptureBusy() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    fixture.speech.phase = .recording(elapsed: 2)
+    model.refreshStage()
+    Harness.check(model.spaceVerb == InterviewText.stopVerb, "recording hint still offers stop")
+    model.handleSpace()
+    Harness.check(fixture.speech.stopCount == 1, "first Space stops recording instead of submitting")
+    let duringRecording = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(duringRecording == nil, "recording was not committed")
+
+    model.handleSpace()
+    let duringTranscription = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(duringTranscription == nil,
+                  "transcribing Space cannot commit")
+    fixture.speech.phase = .idle
+    model.refreshStage()
+    model.handleSpace()
+    let result = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(result == nil && fixture.speech.startedQuestionIDs == ["q1"],
+                  "Space after capture retries the active question, not submission")
+}
+
+@MainActor
+func testSilentTranscriptRetriesSameQuestion() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    fixture.transcript("q1", "  \n  ", phase: .failed(reason: "Речь не распознана (тишина или шум)."))
+    Harness.check(model.progress["q1"] == .unanswered && model.currentTranscript.isEmpty,
+                  "empty or whitespace-only transcription remains unanswered")
+    Harness.check(model.stage == .emptyAfterAttempt
+        && model.statusText.contains("Речь не распознана")
+        && model.spaceVerb == InterviewText.retryVerb,
+        "silent capture shows the failure and retry hint after transcription completes")
+    let saved = try fixture.store.loadDraft(fixture.input.sessionID)
+    Harness.check(saved.entries["q1"]?.state == .unanswered,
+                  "silent transcription does not persist an accepted answer")
+
+    model.handleSpace()
+    Harness.check(fixture.speech.startedQuestionIDs == ["q1"] && model.activeIndex == 0,
+                  "Space retries capture on the same question after silence")
+    fixture.transcript("q1", "Успешный ответ после повтора")
+    Harness.check(model.failureHint.isEmpty && model.statusText.isEmpty
+        && model.stage == .answer,
+        "a successful retry clears the previous silence error")
+}
+
+@MainActor
+func testEditingNavigationAndLateTranscript() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    model.enterEditing()
+    model.editDraft("typed answer with spaces")
+    model.handleSpace()
+    Harness.check(fixture.speech.startedQuestionIDs.isEmpty, "editing Space does not start capture")
+    Harness.check(model.progress["q1"] == .draft, "typed text remains draft")
+    fixture.keyboard.onEscape?()
+    Harness.check(!model.isEditing && model.stage == .answer, "leaving editor restores answer stage")
+
+    model.handleSpace()
+    Harness.check(model.progress["q1"] == .answered && model.activeIndex == 1,
+                  "Space accepts the draft and advances in input order")
+    fixture.transcript("q1", "late replacement")
+    Harness.check(model.texts["q1"] == "typed answer with spaces",
+                  "late transcript cannot replace accepted text")
+    fixture.transcript("unknown", "ignored")
+    Harness.check(model.texts["unknown"] == nil, "unknown question is ignored")
+
+}
+
+@MainActor
+func testAcceptanceSaveFailureDoesNotAdvance() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+    fixture.transcript("q1", "Synthetic answer")
+
+    let sessionURL = fixture.store.sessionDirectory(fixture.input.sessionID)
+    let backupURL = fixture.temp.appendingPathComponent("session-backup")
+    try FileManager.default.moveItem(at: sessionURL, to: backupURL)
+    FileManager.default.createFile(atPath: sessionURL.path, contents: Data("not a directory".utf8))
+
+    model.handleSpace()
+    Harness.check(model.phase == .interviewing && model.activeIndex == 0,
+                  "failed acceptance save stays on the current question")
+    Harness.check(model.progress["q1"] == .draft && model.currentTranscript == "Synthetic answer",
+                  "failed acceptance save keeps the text as an unaccepted draft")
+    Harness.check(!model.failureHint.isEmpty && model.stage == .answer,
+                  "failed acceptance save exposes an inline retryable error")
+}
+
+@MainActor
+func testSaveFailureSurvivesPriorSpeechFailure() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    model.handleSpace()
+    fixture.speech.phase = .failed(reason: SpeechFailure.permissionDenied.message)
+    model.enterEditing()
+    model.editDraft("typed answer")
+    fixture.keyboard.onEscape?()
+
+    let sessionURL = fixture.store.sessionDirectory(fixture.input.sessionID)
+    let backupURL = fixture.temp.appendingPathComponent("session-backup")
+    try FileManager.default.moveItem(at: sessionURL, to: backupURL)
+    FileManager.default.createFile(atPath: sessionURL.path, contents: Data("not a directory".utf8))
+
+    model.enterEditing()
+    model.editDraft("updated typed answer")
+    fixture.keyboard.onEscape?()
+    Harness.check(!model.failureHint.isEmpty && model.statusText == model.failureHint,
+                  "a draft-save failure remains visible after a prior microphone failure")
+    model.handleSpace()
+    Harness.check(model.progress["q1"] == .draft && model.stage == .answer
+        && model.statusText == model.failureHint && !model.failureHint.isEmpty,
+        "a failed acceptance save stays retryable and keeps its error visible")
+}
+
+@MainActor
+func testEditingIsBlockedWhileCaptureIsBusy() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    model.handleSpace()
+    fixture.speech.phase = .recording(elapsed: 1)
+    model.handleSpace()
+    Harness.check(fixture.speech.phase == .transcribing,
+                  "test reaches transcription before trying to edit")
+    model.enterEditing()
+    model.editDraft("typed while transcribing")
+    Harness.check(!model.isEditing && model.currentTranscript.isEmpty,
+                  "the answer editor cannot replace a transcript while capture is busy")
+    fixture.transcript("q1", "completed transcript")
+    Harness.check(model.currentTranscript == "completed transcript"
+        && model.progress["q1"] == .draft,
+        "the finished transcript is retained when editing was attempted too early")
+}
+
+@MainActor
+func testCommitFailureCanRetry() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+    fixture.transcript("q1", "Первый ответ")
+    model.handleSpace()
+    fixture.transcript("q2", "Второй ответ")
+    model.handleSpace()
+    Harness.check(model.allAccepted, "retry test reaches complete-batch confirmation")
+    let inputURL = fixture.store.inputURL(fixture.input.sessionID)
+    let saved = try Data(contentsOf: inputURL)
+
+    try Data("broken".utf8).write(to: inputURL)
+    model.handleSpace()
+    Harness.check(model.phase == .interviewing && model.stage == .confirm,
+                  "failed commit returns to retryable submit state")
+    Harness.check(!model.failureHint.isEmpty && model.statusText == model.failureHint,
+                  "failed commit keeps its error visible in the confirmation status")
+
+    try saved.write(to: inputURL)
+    model.handleSpace()
+    Harness.check(model.phase == .finished(.submitted), "retry commits after input recovery")
+}
+
+@MainActor
+func testDraftRestoreAndSkippedCompatibility() throws {
+    let questions = [
+        Question(id: "q1", prompt: "One"), Question(id: "q2", prompt: "Two"),
+        Question(id: "q3", prompt: "Three"),
+    ]
+    let fixture = try AppFixture(questions: questions, prepare: false)
+    defer { fixture.cleanup() }
+    var draft = SessionDraft(sessionID: fixture.input.sessionID, inputDeviceUID: "synthetic-device")
+    draft.entries = [
+        "q1": DraftEntry(state: .answered, text: "accepted", updatedAtUnix: 1),
+        "q2": DraftEntry(state: .draft, text: "draft", updatedAtUnix: 1),
+        "q3": DraftEntry(state: .skipped, text: nil, updatedAtUnix: 1),
+    ]
+    try fixture.store.saveDraft(draft)
+    var record = try fixture.store.loadRecord(fixture.input.sessionID)
+    record.state = .drafting
+    try fixture.store.updateRecord(record)
+    let appLockURL = fixture.store.sessionDirectory(fixture.input.sessionID)
+        .appendingPathComponent("app.lock")
+    try Data("99999999\n".utf8).write(to: appLockURL)
+    fixture.model.prepare(sessionID: fixture.input.sessionID)
+
+    Harness.check(fixture.model.activeIndex == 1, "resume selects first unfinished question")
+    Harness.check(fixture.model.progress["q1"] == .answered
+        && fixture.model.progress["q2"] == .draft
+        && fixture.model.progress["q3"] == .skipped,
+        "a restored skipped entry keeps its visible status")
+    Harness.check(fixture.speech.persistedDeviceUID == nil,
+                  "resume uses the current default microphone instead of an old hidden selection")
+    Harness.check(fixture.store.appLock(fixture.input.sessionID).liveHolder()
+        == ProcessInfo.processInfo.processIdentifier,
+        "a closed drafting session can reclaim a dead app lock")
+
+    fixture.transcript("q2", "accepted draft")
+    fixture.model.handleSpace()
+    Harness.check(fixture.model.allAccepted && fixture.model.stage == .confirm,
+                  "a restored skip counts as a completed decision")
+    fixture.model.handleSpace()
+    let result = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(result?.status == .submitted
+        && result?.items.map(\.answerState) == [.answered, .answered, .skipped],
+        "submission preserves the restored skip decision")
+}
+
+@MainActor
+func testFailedSpeechHintDoesNotLeakAcrossEditsOrQuestions() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+    model.handleSpace()
+    fixture.speech.phase = .failed(reason: SpeechFailure.silent.message)
+    Harness.check(model.statusText == SpeechFailure.silent.message,
+                  "the failed capture message belongs to its question")
+
+    model.enterEditing()
+    model.editDraft("Typed replacement")
+    fixture.keyboard.onEscape?()
+    Harness.check(model.failureHint.isEmpty && model.statusText.isEmpty
+        && model.stage == .answer,
+        "typing a replacement clears the old speech failure")
+    model.handleSpace()
+    Harness.check(model.activeIndex == 1 && model.progress["q1"] == .answered,
+                  "the typed replacement can be accepted")
+
+    model.enterEditing()
+    fixture.keyboard.onEscape?()
+    Harness.check(model.stage == .ready && model.statusText.isEmpty
+        && model.spaceVerb == InterviewText.startingVerb,
+        "a prior question's failure does not appear on the next question")
+}
+
+@MainActor
+func testClosingDuringMicrophoneStartupCancelsAttempt() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    fixture.model.handleSpace()
+    Harness.check(fixture.speech.phase == .starting,
+                  "test closes while microphone startup is pending")
+    let lateTranscript = fixture.speech.onTranscript
+    fixture.model.closeWithoutSubmitting()
+    lateTranscript?("q1", "Late answer after close", "fake")
+    Harness.check(fixture.speech.phase == .idle
+        && fixture.model.currentTranscript.isEmpty
+        && fixture.store.appLock(fixture.input.sessionID).liveHolder() == nil,
+        "closing cancels startup, releases the lock and ignores late transcripts")
+}
+
+@MainActor
+func testCloseKeepsDraftAndMakesSessionResumable() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    model.enterEditing()
+    model.editDraft("Synthetic draft on close")
+    model.closeWithoutSubmitting()
+
+    let saved = try fixture.store.loadDraft(fixture.input.sessionID)
+    let resultAfterClose = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(saved.entries["q1"]?.state == .draft
+        && saved.entries["q1"]?.text == "Synthetic draft on close",
+        "closing preserves the last autosaved answer draft")
+    Harness.check(fixture.store.appLock(fixture.input.sessionID).liveHolder() == nil
+        && resultAfterClose == nil,
+        "closing releases the app lock without creating a result")
+    Harness.check(fixture.keyboard.removeCount == 1
+        && fixture.speech.cancelCount == 1 && fixture.speech.cleanupCount == 1,
+        "closing removes keyboard capture and stops speech")
+    model.handleSpace()
+    Harness.check(fixture.speech.startedQuestionIDs.isEmpty,
+                  "a closed interview ignores later Space events")
+    fixture.transcript("q1", "Late synthetic transcript")
+    Harness.check(model.currentTranscript == "Synthetic draft on close",
+                  "a late transcript cannot update a closed interview")
+    model.closeWithoutSubmitting()
+    Harness.check(fixture.keyboard.removeCount == 1,
+                  "closing the same view twice is safe")
+
+    let resumedSpeech = FakeSpeech()
+    let resumedKeyboard = FakeKeyboard()
+    let resumed = SessionViewModel(
+        store: fixture.store, keyboard: resumedKeyboard,
+        makeSpeech: { [resumedSpeech] _, _ in resumedSpeech },
+        terminate: {}, resignFocus: {})
+    resumed.prepare(sessionID: fixture.input.sessionID)
+    Harness.check(resumed.phase == .interviewing
+        && resumed.currentTranscript == "Synthetic draft on close"
+        && resumed.progress["q1"] == .draft,
+        "a new interview restores the saved draft")
+    Harness.check(fixture.store.appLock(fixture.input.sessionID).liveHolder()
+        == ProcessInfo.processInfo.processIdentifier,
+        "resuming a closed session acquires its app lock")
+    resumed.closeWithoutSubmitting()
+}
+
+@MainActor
+func testPrepareFailuresAndCompletedSession() throws {
+    let fixture = try AppFixture(prepare: false)
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    model.prepare(sessionID: UUID())
+    guard case .failed = model.phase else {
+        Harness.check(false, "unknown session did not fail")
+        return
+    }
+    Harness.check(true, "unknown session has a visible failure")
+
+    let heldFixture = try AppFixture(prepare: false)
+    defer { heldFixture.cleanup() }
+    try heldFixture.store.appLock(heldFixture.input.sessionID).acquire()
+    heldFixture.model.prepare(sessionID: heldFixture.input.sessionID)
+    Harness.check(heldFixture.model.phase != .interviewing
+        && heldFixture.keyboard.installCount == 0
+        && heldFixture.speech.refreshCount == 0,
+        "an active session holder prevents a second app attachment")
+
+    let completeFixture = try AppFixture(prepare: false)
+    defer { completeFixture.cleanup() }
+    let complete = SessionResult(
+        schemaVersion: 1, sessionID: completeFixture.input.sessionID, status: .partial,
+        items: completeFixture.input.questions.map {
+            ResultItem(question: $0, answerState: .unanswered, answerText: nil)
+        })
+    try completeFixture.store.commitResult(complete)
+    completeFixture.model.prepare(sessionID: completeFixture.input.sessionID)
+    Harness.check(completeFixture.model.phase == .loading && completeFixture.speech.refreshCount == 0,
+                  "completed session closes without attaching speech")
+
+    let lockFixture = try AppFixture(prepare: false)
+    defer { lockFixture.cleanup() }
+    enum SyntheticWriteFailure: Error { case expected }
+    var operationSawOwnedLock = false
+    do {
+        try withSessionAppLock(store: lockFixture.store, sessionID: lockFixture.input.sessionID) {
+            operationSawOwnedLock = lockFixture.store.appLock(lockFixture.input.sessionID).liveHolder()
+                == ProcessInfo.processInfo.processIdentifier
+            throw SyntheticWriteFailure.expected
+        }
+        Harness.check(false, "failed first record write was swallowed")
+    } catch is SyntheticWriteFailure {
+        Harness.check(true, "first record write failure propagates")
+    }
+    Harness.check(operationSawOwnedLock
+        && lockFixture.store.appLock(lockFixture.input.sessionID).liveHolder() == nil,
+        "a failed first record write releases the app lock it acquired")
+}
+
+@MainActor
+func testAutosaveFailureAndSmallHelpers() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+    let sessionURL = fixture.store.sessionDirectory(fixture.input.sessionID)
+    let backupURL = fixture.temp.appendingPathComponent("session-backup")
+    try FileManager.default.moveItem(at: sessionURL, to: backupURL)
+    FileManager.default.createFile(atPath: sessionURL.path, contents: Data("not a directory".utf8))
+
+    model.enterEditing()
+    model.editDraft("cannot save")
+    Harness.check(model.phase == .interviewing && !model.failureHint.isEmpty,
+                  "draft write failure surfaces and keeps the interview open")
+
+    Harness.check(QuestionProgress.unanswered.symbol == "circle"
+        && QuestionProgress.draft.symbol == "circle"
+        && QuestionProgress.answered.symbol == "checkmark.circle.fill"
+        && QuestionProgress.skipped.symbol == "checkmark.circle.fill", "progress symbols are stable")
+    Harness.check(QuestionProgress.unanswered.label == "Не отвечен"
+        && QuestionProgress.draft.label == "Не отвечен"
+        && QuestionProgress.answered.label == "Отвечен"
+        && QuestionProgress.skipped.label == "Пропущен", "progress labels are stable")
+    let captureFailureText = [
+        SpeechFailure.permissionDenied.message, SpeechFailure.deviceUnavailable.message,
+        SpeechFailure.unsupportedFormat.message, SpeechFailure.silent.message,
+        SpeechFailure.engineError("synthetic").message,
+    ].joined(separator: " ")
+    Harness.check(!captureFailureText.localizedCaseInsensitiveContains("пропусти")
+        && !captureFailureText.localizedCaseInsensitiveContains("выбери устройство"),
+        "capture errors mention only actions available in the space-only window")
+    Harness.check(!SpeechPhase.starting.isRecording
+        && SpeechPhase.recording(elapsed: 1).isRecording
+        && !SpeechPhase.transcribing.isRecording,
+        "the microphone status is active only during live recording")
+    Harness.check(InterviewText.acceptVerbOrLastVerb(activeIndex: 1, count: 2)
+        == InterviewText.acceptLastVerb, "last accept verb is selected")
+    Harness.check(InterviewText.confirmStatus == "Все ответы готовы"
+        && InterviewText.submitVerb == "Отправить все ответы агенту",
+        "final Space hint clearly describes sending all answers")
+    Harness.check(model.audioFileURL(for: "q1") == nil, "removed playback has no audio URL")
+}
+
+func testStartupStopQueue() {
+    var queue = StartupStopQueue()
+    Harness.check(!queue.consume(), "startup does not stop without a second Space")
+    queue.enqueue()
+    Harness.check(queue.consume(), "Space during startup is queued for the started recording")
+    Harness.check(!queue.consume(), "queued startup stop is consumed exactly once")
+    queue.enqueue()
+    queue.clear()
+    Harness.check(!queue.consume(), "cancelling startup clears the queued stop")
+}
+
+func testCaptureFailureRoutes() {
+    Harness.check(captureFailureRoute(
+        phase: .recording(elapsed: 1), hasActiveRun: true) == .finishLiveRun,
+        "a live capture failure finalizes and releases the active run")
+    Harness.check(captureFailureRoute(
+        phase: .starting, hasActiveRun: false) == .failStartup,
+        "a startup failure clears the pending launch without a run")
+    Harness.check(captureFailureRoute(
+        phase: .transcribing, hasActiveRun: true) == .ignore,
+        "a late capture failure cannot replace transcription state")
+}
+
+func testKeyboardEventPolicy() {
+    func action(_ key: Int, down: Bool = true, repeatKey: Bool = false,
+                editor: Bool = false, modifiers: Bool = false) -> InterviewKeyboardAction {
+        interviewKeyboardAction(
+            keyCode: key, isKeyDown: down, isAutoRepeat: repeatKey,
+            isTextEditor: editor, hasModifiers: modifiers)
+    }
+
+    Harness.check(action(49) == .space, "one unmodified Space key-down triggers the flow")
+    Harness.check(action(49, down: false) == .consume,
+                  "Space key-up never triggers a second action")
+    Harness.check(action(49, repeatKey: true) == .consume,
+                  "held Space auto-repeat never triggers extra actions")
+    Harness.check(action(49, editor: true) == .forward,
+                  "Space in the answer editor remains ordinary text input")
+    Harness.check(action(49, modifiers: true) == .forward,
+                  "modified Space is left to macOS")
+    Harness.check(action(53, editor: true) == .finishEditing,
+                  "Escape exits deliberate text editing")
+    Harness.check(action(53) == .forward && action(125) == .forward,
+                  "other keyboard input cannot skip or select a question")
+    Harness.check(!interviewHasChordModifiers([.capsLock])
+        && !interviewHasChordModifiers([.function, .help])
+        && interviewHasChordModifiers([.command]),
+        "Caps Lock and function keys do not block Space, while real chord modifiers do")
+}
+
+@MainActor
+func runTests() {
+    let tests: [@MainActor () throws -> Void] = [
+        testCompleteVoiceStateMachineAndFinalSpace,
+        testIncompleteBatchCannotSubmit,
+        testEditingAcceptedAnswerRequiresReacceptance,
+        testSpaceDoesNotSubmitWhileCaptureBusy,
+        testSilentTranscriptRetriesSameQuestion,
+        testEditingNavigationAndLateTranscript,
+        testAcceptanceSaveFailureDoesNotAdvance,
+        testSaveFailureSurvivesPriorSpeechFailure,
+        testEditingIsBlockedWhileCaptureIsBusy,
+        testCommitFailureCanRetry,
+        testDraftRestoreAndSkippedCompatibility,
+        testFailedSpeechHintDoesNotLeakAcrossEditsOrQuestions,
+        testClosingDuringMicrophoneStartupCancelsAttempt,
+        testCloseKeepsDraftAndMakesSessionResumable,
+        testPrepareFailuresAndCompletedSession,
+        testAutosaveFailureAndSmallHelpers,
+    ]
+    for test in tests {
+        do { try test() } catch {
+            Harness.failures += 1
+            Harness.checks += 1
+            print("FAIL app test threw: \(error)")
+        }
+    }
+    testStartupStopQueue()
+    testCaptureFailureRoutes()
+    testKeyboardEventPolicy()
+    print("voice-questions app tests: \(Harness.checks) checks, \(Harness.failures) failures")
+    if Harness.failures > 0 { exit(1) }
+}
+
+runTests()

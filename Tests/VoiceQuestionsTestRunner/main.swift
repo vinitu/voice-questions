@@ -10,12 +10,17 @@ final class Harness {
     nonisolated(unsafe) static var checks = 0
     nonisolated(unsafe) static var failures = 0
 
-    static func check(_ condition: @autoclosure () -> Bool, _ why: @autoclosure () -> String,
+    static func check(_ condition: @autoclosure () throws -> Bool, _ why: @autoclosure () -> String,
                       file: StaticString = #filePath, line: UInt = #line) {
         checks += 1
-        if !condition() {
+        do {
+            if try !condition() {
+                failures += 1
+                print("FAIL \(file):\(line) — \(why())")
+            }
+        } catch {
             failures += 1
-            print("FAIL \(file):\(line) — \(why())")
+            print("FAIL \(file):\(line) — \(why()); threw \(error)")
         }
     }
 
@@ -259,6 +264,48 @@ func testResultBinding() throws {
     expectFailure("count mismatch")
 }
 
+func testResultStatusMatchesItems() throws {
+    let batch = makeInput([makeQuestion(), makeQuestion(id: "q2")])
+    let answered = ResultItem(question: makeQuestion(), answerState: .answered, answerText: "Ответ")
+    let skipped = ResultItem(question: makeQuestion(id: "q2"), answerState: .skipped, answerText: nil)
+    let unanswered = ResultItem(question: makeQuestion(id: "q2"), answerState: .unanswered, answerText: nil)
+
+    try validateSessionResult(SessionResult(
+        schemaVersion: 1, sessionID: sessionID, status: .submitted,
+        items: [answered, skipped]), against: batch)
+    Harness.check(true, "answered + skipped is a complete submission")
+
+    try validateSessionResult(SessionResult(
+        schemaVersion: 1, sessionID: sessionID, status: .partial,
+        items: [answered, unanswered]), against: batch)
+    Harness.check(true, "an unanswered item makes a valid partial result")
+
+    try validateSessionResult(SessionResult(
+        schemaVersion: 1, sessionID: sessionID, status: .submitted,
+        items: [answered, unanswered]), against: batch,
+        allowLegacySubmittedUnanswered: true)
+    Harness.check(true, "legacy submitted results with unanswered items remain exportable")
+
+    let invalid = [
+        SessionResult(schemaVersion: 1, sessionID: sessionID, status: .submitted,
+                      items: [answered, unanswered]),
+        SessionResult(schemaVersion: 1, sessionID: sessionID, status: .partial,
+                      items: [answered, skipped]),
+    ]
+    for result in invalid {
+        do {
+            try validateSessionResult(result, against: batch)
+            Harness.check(false, "status/items mismatch accepted: \(result.status)")
+        } catch let error as SessionError {
+            guard case .resultShapeMismatch = error else {
+                Harness.check(false, "wrong status/items error: \(error)")
+                continue
+            }
+            Harness.check(true, "")
+        }
+    }
+}
+
 // MARK: - Store tests
 
 func testStoreLifecycle() throws {
@@ -346,6 +393,27 @@ func testStoreLifecycle() throws {
     } catch let error as SessionError {
         Harness.check(error == .outputExists(outputPath), "expected outputExists, got \(error)")
     }
+}
+
+func testLegacySubmittedResultExport() throws {
+    let temp = makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let store = SessionStore(root: temp)
+    let input = makeInput([makeQuestion(), makeQuestion(id: "q2")])
+    let record = try store.createSession(
+        input: input, inputPath: "synthetic", outputPath: temp.appendingPathComponent("legacy.json").path)
+    let legacy = SessionResult(
+        schemaVersion: 1, sessionID: input.sessionID, status: .submitted,
+        items: [
+            ResultItem(question: input.questions[0], answerState: .answered, answerText: "Old answer"),
+            ResultItem(question: input.questions[1], answerState: .unanswered, answerText: nil),
+        ])
+    try store.commitResult(legacy)
+    let exported = try store.exportResult(
+        of: try store.loadRecord(input.sessionID),
+        to: URL(fileURLWithPath: record.outputPath))
+    Harness.check(exported == legacy,
+                  "legacy completed results remain exportable without weakening new-result validation")
 }
 
 func testLocks() throws {
@@ -515,7 +583,16 @@ let tests: [() throws -> Void] = [
     testRejectsChoiceProblems,
     testLoadFromDisk,
     testResultBinding,
+    testResultStatusMatchesItems,
+    testErrorDescriptions,
+    testStrictModelDecoding,
+    testLoadInputEdgeCases,
+    testStoreEnvironmentAndPaths,
+    testStoreSummariesAndRecoveryEdges,
+    testAtomicFilesAndExportFailures,
+    testLockParsingEdges,
     testStoreLifecycle,
+    testLegacySubmittedResultExport,
     testLocks,
     testTranscriptCleaner,
     testDeviceResolution,

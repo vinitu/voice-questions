@@ -1,4 +1,5 @@
 import SwiftUI
+import VoiceQuestionsAppCore
 import VoiceQuestionsCore
 
 // The space-only interview window, matching docs/space-only-interview-mockup.html:
@@ -38,7 +39,7 @@ struct RootView: View {
             loadSessionFromLaunchArguments()
         }
         .onDisappear {
-            model?.keyboard.remove()
+            model?.closeWithoutSubmitting()
         }
         .frame(minWidth: 720, minHeight: 480)
     }
@@ -78,31 +79,26 @@ private struct InterviewContentView: View {
     // MARK: left — vertical list without headings or counters
 
     private var questionList: some View {
-        List(selection: Binding<Int?>(
-            get: { model.activeIndex },
-            set: { newValue in
-                guard let newValue, model.questions.indices.contains(newValue) else { return }
-                model.selectQuestion(newValue)
-            })) {
-            ForEach(Array(model.questions.enumerated()), id: \.element.id) { index, question in
-                QuestionRow(
-                    prompt: question.prompt,
-                    progress: model.progress[question.id] ?? .unanswered,
-                    isRecording: model.speech?.recordingQuestionID == question.id
-                        && model.captureActive)
-                    .tag(index)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(model.questions, id: \.id) { question in
+                    QuestionRow(
+                        prompt: question.prompt,
+                        progress: model.progress[question.id] ?? .unanswered,
+                        isCurrent: !model.allAccepted && model.currentQuestion?.id == question.id,
+                        isRecording: model.speech?.recordingQuestionID == question.id
+                            && (model.speech?.phase.isRecording ?? false))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                SubmissionRow(isReady: model.allAccepted)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
             }
-            // Last item: hand the whole batch back to the agent.
-            HStack(spacing: 8) {
-                Image(systemName: "tray.and.arrow.up")
-                    .foregroundStyle(Color.green)
-                Text("Отправить всё агенту")
-                    .font(.callout.weight(.semibold))
-                Spacer()
-            }
-            .tag(-1)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .listStyle(.sidebar)
+        .background(.quaternary.opacity(0.35))
     }
 
     // MARK: right — detail pane without numbering
@@ -131,12 +127,6 @@ private struct InterviewContentView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            // Clicking the empty answer area after an error enters editing.
-            guard model.currentTranscript.isEmpty else { return }
-            model.enterEditing()
-        }
     }
 
     private var answerArea: some View {
@@ -166,8 +156,14 @@ private struct InterviewContentView: View {
                 }
             }
             .focused($editorFocused)
+            .disabled(model.speech?.phase.isBusy ?? false)
             .onChange(of: model.isEditing) { _, isEditing in
                 editorFocused = isEditing
+            }
+            .onChange(of: editorFocused) { _, isFocused in
+                if isFocused && !model.isEditing {
+                    model.enterEditing()
+                }
             }
             .onTapGesture {
                 model.enterEditing()
@@ -208,6 +204,7 @@ private struct InterviewContentView: View {
 private struct QuestionRow: View {
     let prompt: String
     let progress: QuestionProgress
+    let isCurrent: Bool
     let isRecording: Bool
 
     var body: some View {
@@ -229,11 +226,35 @@ private struct QuestionRow: View {
                 .font(.caption)
                 .foregroundStyle(isRecording ? .red : .secondary)
         }
+        .padding(.horizontal, 8)
+        .background(
+            isCurrent ? Color.accentColor.opacity(0.12) : .clear,
+            in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var rowLabel: String {
         if isRecording { return InterviewText.recordingLabel }
         return progress.label
+    }
+}
+
+private struct SubmissionRow: View {
+    let isReady: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "paperplane.fill")
+            Text(InterviewText.submitVerb)
+                .fontWeight(isReady ? .semibold : .regular)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(isReady ? Color.accentColor : Color.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 10)
+        .background(
+            isReady ? Color.accentColor.opacity(0.12) : .clear,
+            in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
     }
 }
 

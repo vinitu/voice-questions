@@ -1,4 +1,5 @@
 import SwiftUI
+import VoiceQuestionsAppCore
 import VoiceQuestionsCore
 
 @main
