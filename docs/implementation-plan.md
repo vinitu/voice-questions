@@ -47,10 +47,10 @@ Target: part of the MVP milestone on 2026-12-02 18:30; begin after the prototype
 
 Target: MVP milestone on 2026-12-02 18:30.
 
-- Follow the current one-window interface and sequential Space flow in the [space-only interview plan](space-only-interview-plan.md): read-only ordered list on the left, active question on the right, and no counters or question-selection controls.
-- Show the four requested row statuses. Use Space to start, stop, accept and advance; the final Space sends only after all answers have been accepted. Keep correction in the same answer field and reserve Escape for leaving editing.
-- Preserve question IDs, order, source references, accepted answers and drafts. Keep reading old partial results for protocol compatibility, but do not create a partial result from the current interview.
-- Keep keyboard, state-machine, storage, and CLI recovery behavior covered in `make check`. Include failed draft writes, repeated key events, incomplete-submit blocking, resume of a closed draft, and one-time commit behavior.
+- Follow the current one-window interface in the [space-only interview plan](space-only-interview-plan.md) and the [mockup](space-only-interview-mockup.html), as amended by [requirements.md](requirements.md): read-only ordered list on the left (one icon and a short title per row), active question and offered choices on the right, and no counters or mouse question picker.
+- Show the four row statuses by icon alone. Use Up/Down to select, Space to start and stop recording, Enter to accept a transcript, Esc to cancel a question, and a click on a choice button to answer with it. Space on the final row sends the batch; unanswered questions are sent as unanswered. Keep correction in the same answer field and reserve Escape there for leaving editing.
+- Preserve question IDs, order, source references, accepted answers and drafts. A batch sent with unanswered questions is a `partial` result; cancelled questions are `skipped`; a choice answer carries its `choice_id`.
+- Keep keyboard, state-machine, storage, and CLI recovery behavior covered in `make check`. Include failed draft writes, repeated key events, partial sends, cancelling and choosing, resume of a closed draft, and one-time commit behavior.
 - Run the interactive Mac checks in [requirements.md](requirements.md) and review with the repository RevMux profile using synthetic data.
 
 ### 4. Run the supervised local pilot

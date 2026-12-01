@@ -1,5 +1,7 @@
 # Task: One-window interview with Space
 
+> **Current behaviour.** This plan is the original design. Where it differs, [README.md](../README.md) and [requirements.md](requirements.md) win: Up/Down select any row, Space starts and stops recording (and sends the batch from the final row), Enter accepts a transcript, Esc cancels a question, rows show one icon and a short title with no text status, offered choices are buttons that answer with a click, and a batch with unanswered questions can be sent and is exported as `partial`.
+
 ## Plan
 
 Open the [interactive mockup](space-only-interview-mockup.html) in a browser. Use Space or the demo button below the window to step through a synthetic session. The demo button is outside the app design.

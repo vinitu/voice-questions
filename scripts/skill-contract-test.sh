@@ -61,8 +61,10 @@ for needle in ["make check && make install", "~/.local/bin", "~/Applications",
     require(needle in readme, f"README installation is missing: {needle}")
 
 require("/Users/" not in text, "skill must not hardcode a machine-specific home directory")
-require("partial" in text and "Do not act" in text,
-        "skill must reject partial results for follow-up actions")
+require("partial" in text and "unanswered" in text and "Do not act" in text,
+        "skill must say that unanswered and skipped items are never acted on")
+require("title" in text and "choice_id" in text,
+        "skill must document the title and choice_id fields")
 require("same task" in text, "skill must return answers to the initiating task")
 
 questions = json.loads((root / "Examples/questions.json").read_text(encoding="utf-8"))
