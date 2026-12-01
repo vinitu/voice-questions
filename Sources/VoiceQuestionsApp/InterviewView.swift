@@ -76,6 +76,7 @@ private enum ListRowID: Hashable {
 private struct InterviewContentView: View {
     @ObservedObject var model: SessionViewModel
     @FocusState private var editorFocused: Bool
+    @State private var scrollMetrics = ListScrollMetrics()
 
     var body: some View {
         HSplitView {
@@ -114,8 +115,23 @@ private struct InterviewContentView: View {
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // The bar is drawn only when the list does not fit and stays visible.
-            .scrollIndicators(.visible)
+            // macOS hides its own overlay scroller unless the user turned on "always
+            // show scroll bars", so the list draws its own bar: only when the rows do
+            // not fit, always visible.
+            .scrollIndicators(.hidden)
+            .onScrollGeometryChange(for: ListScrollMetrics.self) { geometry in
+                ListScrollMetrics(
+                    offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                    content: geometry.contentSize.height,
+                    visible: geometry.containerSize.height)
+            } action: { _, metrics in
+                scrollMetrics = metrics
+            }
+            .overlay(alignment: .trailing) { ListScrollBar(metrics: scrollMetrics) }
+            .onAppear {
+                // A resumed session can start far down the list.
+                DispatchQueue.main.async { followSelection(proxy) }
+            }
             .onChange(of: model.activeIndex) { _, _ in followSelection(proxy) }
             .onChange(of: model.isSubmissionSelected) { _, _ in followSelection(proxy) }
         }
@@ -307,6 +323,38 @@ private struct InterviewContentView: View {
     }
 }
 
+/// Where the list is scrolled to, as far as the custom scroll bar needs to know.
+struct ListScrollMetrics: Equatable {
+    var offset: CGFloat = 0
+    var content: CGFloat = 0
+    var visible: CGFloat = 0
+}
+
+/// A thin, non-interactive scroll bar for the question list. It exists only while
+/// the rows do not fit the window.
+private struct ListScrollBar: View {
+    let metrics: ListScrollMetrics
+
+    var body: some View {
+        if metrics.visible > 0, metrics.content > metrics.visible + 1 {
+            GeometryReader { proxy in
+                let track = proxy.size.height
+                let thumb = max(28, track * metrics.visible / metrics.content)
+                let maxOffset = metrics.content - metrics.visible
+                let progress = min(max(metrics.offset / maxOffset, 0), 1)
+                Capsule()
+                    .fill(Color.secondary.opacity(0.55))
+                    .frame(width: 6, height: thumb)
+                    .offset(y: (track - thumb) * progress)
+                    .padding(.trailing, 3)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 /// A key name in a capsule, as in the hint line.
 private struct KeyCap: View {
     let name: String
@@ -329,6 +377,7 @@ private struct QuestionRow: View {
     var body: some View {
         HStack(spacing: 8) {
             statusIcon
+                .frame(width: 18)
                 .help(statusName)
                 .accessibilityLabel(statusName)
             Text(title)
@@ -365,6 +414,7 @@ private struct SubmissionRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "paperplane.fill")
+                .frame(width: 18)
             Text(InterviewText.submitVerb)
                 .fontWeight(allAnswered ? .semibold : .regular)
             Spacer(minLength: 0)

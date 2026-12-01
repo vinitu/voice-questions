@@ -180,7 +180,7 @@ func testCompleteVoiceStateMachineAndFinalSpace() throws {
                   "last acceptance stays on q2 until the user selects submit")
     model.moveDown()
     Harness.check(model.isSubmissionSelected && model.stage == .confirm
-        && model.statusText == InterviewText.confirmStatus,
+        && model.allAccepted && model.statusText.isEmpty,
                   "Down from the last question selects the ready submit row")
     let beforeConfirmation = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(beforeConfirmation == nil,
@@ -229,9 +229,9 @@ func testIncompleteBatchIsSentAsPartial() throws {
     model.moveDown()
 
     Harness.check(model.isSubmissionSelected && !model.allAccepted
-        && model.statusText == InterviewText.unansweredStatus(1)
+        && model.unansweredQuestions.count == 1 && model.statusText.isEmpty
         && model.spaceVerb == InterviewText.submitVerb && model.enterVerb.isEmpty,
-        "the submit row names the unanswered count and still offers Space")
+        "the submit row has unanswered questions and still offers Space")
     Harness.check(model.unansweredQuestions.map(\.id) == ["q2"],
                   "an unaccepted draft counts as unanswered")
     model.handleReturn()
@@ -259,8 +259,7 @@ func testNothingAnsweredStillSubmits() throws {
 
     model.moveDown()
     model.moveDown()
-    Harness.check(model.isSubmissionSelected
-        && model.statusText == InterviewText.unansweredStatus(2),
+    Harness.check(model.isSubmissionSelected && model.unansweredQuestions.count == 2,
         "an empty batch can still reach the submit row")
     model.handleSpace()
     let result = try fixture.store.loadResult(fixture.input.sessionID)
@@ -898,9 +897,9 @@ func testArrowSelectionAndScriptedDraft() throws {
     let notSent = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(notSent == nil && model.stage == .confirm
         && model.enterVerb.isEmpty && model.spaceVerb == InterviewText.submitVerb
-        && model.statusText == InterviewText.unansweredStatus(3)
+        && model.unansweredQuestions.count == 3
         && fixture.speech.startedQuestionIDs.isEmpty,
-        "Enter on the submit row does nothing; the row offers Space and names the unanswered count")
+        "Enter on the submit row does nothing; the row offers Space and three questions are unanswered")
 
     model.moveUp()
     Harness.check(!model.isSubmissionSelected && model.currentQuestion?.id == "q3",

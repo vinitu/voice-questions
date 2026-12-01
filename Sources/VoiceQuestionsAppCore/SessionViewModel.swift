@@ -242,9 +242,9 @@ package final class SessionViewModel: ObservableObject {
         }
         if isSubmissionSelected {
             stage = .confirm
-            statusText = !failureHint.isEmpty ? failureHint
-                : (allAccepted ? InterviewText.confirmStatus
-                    : InterviewText.unansweredStatus(unansweredQuestions.count))
+            // The pane's title already says "all ready" or how many are unanswered;
+            // the hint line only carries an error such as a failed send.
+            statusText = failureHint
             spaceVerb = InterviewText.submitVerb
             enterVerb = ""
             cancelVerb = ""
