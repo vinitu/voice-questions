@@ -8,11 +8,12 @@ Use Swift, Swift Package Manager, SwiftUI, and AVFoundation. Start with Apple Sp
 
 ## Interview Window
 
-- Show one native interview window. Put a read-only, ordered question list on the left and the current question, context, choices and answer on the right. Do not show a list heading, question count, question number, selectable rows, or a separate review screen.
+- Show one native interview window. Put a read-only, ordered question list on the left and the selected question, context, choices and answer on the right. Do not show a list heading, question count, question number, mouse-selection controls, or a separate review screen. Allow Up/Down keyboard selection across the question rows and the final submit row.
 - Show four row statuses: `Не отвечен`, a microphone icon with `Запись` only during live capture, `Отвечен`, and `Пропущен` for a restored legacy entry. A pending transcript or unaccepted draft remains `Не отвечен`.
-- Use Space to start capture, Space to stop and transcribe, then Space to accept the visible nonempty transcript and advance in input order. Keep a final `Отправить все ответы агенту` row after the question list; highlight it when every answer is accepted. One more Space submits the complete batch. Ignore key repeat and key-up. Space in a deliberately focused editor types a space; Escape leaves editing.
+- Use Up/Down to select a question or the final `Отправить все ответы агенту` row. Use Space only to start capture or stop and transcribe it; Space never accepts an answer or submits the batch. Use Enter to accept the selected visible nonempty transcript without changing the selection. Enter on the submit row sends only after every question is accepted. Ignore Space/Enter key repeat and key-up; allow normal Up/Down list repeat. In a deliberately focused editor, Space, arrows and Enter retain their text behavior; Escape leaves editing.
 - Use the macOS default microphone. Keep typing available by clicking the answer area. Autosave drafts. Bind capture and transcription to the question and recording that started them; a late result must not replace an accepted answer. A failed or silent recording stays on the current question and allows retry or typing.
 - Closing or quitting before submission leaves a resumable draft and writes no final answer file. Close the window after a successful submission. Keep protocol compatibility for reading old partial results; the current interview creates only complete submitted results.
+- Ship a signed AppleScript dictionary for local debugging. Expose the active session and selection state plus commands for Up/Down navigation, toggling capture, entering an unaccepted draft, accepting it, and gated submission. AppleScript commands must call the same interview model and must not bypass review, capture, validation, single-writer, or complete-batch rules.
 
 ## Agent Exchange
 
@@ -35,7 +36,7 @@ See [example input](../Examples/questions.json) and [example result](../Examples
 ## Acceptance
 
 1. Build from a clean checkout with `make check`. It covers shared JSON and storage validation, the interview state machine and keyboard policy, CLI integration, timeout and cancel recovery, reopening a closed draft, and the signed app bundle.
-2. Run the signed app with a synthetic two-question batch. Without clicking, use Space to start and stop each recording and accept each transcript. Verify the final prompt appears in the same window, no output exists before the final Space, and the result preserves source fields, IDs and order.
+2. Run the signed app with a synthetic two-question batch. Without clicking, use Up/Down to select rows, Space to start and stop each recording, and Enter to accept each transcript. Select the final row and verify no output exists before Enter; the result must preserve source fields, IDs and order. Exercise the AppleScript dictionary and commands against a separate synthetic session.
 3. Test microphone permission, denial, device loss, silence, consecutive recordings, transcript correction, closing with a saved draft, resuming, and a second session while one interview is active. Verify the four row statuses and that the microphone appears only during active capture.
 4. Measure 10 synthetic or consented Russian answers up to 30 seconds each while offline with required assets ready. Aim for a median of 5 seconds or less between stop and transcript and for at least 8 of 10 answers to need no meaningful correction. Keep any real audio and transcripts outside the checkout.
 5. Run a supervised end-to-end pilot before shipping the skill. Then test skill discovery, a fully accepted batch and interrupted-wait recovery in both supported agents.

@@ -5,11 +5,14 @@ package enum InterviewKeyboardAction: Equatable {
     case forward
     case consume
     case space
+    case moveUp
+    case moveDown
+    case acceptOrSubmit
     case finishEditing
 }
 
-/// Pure routing policy so key-down, repeats, modifiers and editor focus can be
-/// tested without synthesizing AppKit events or opening a window.
+/// Pure routing policy so navigation, key-down, repeats, modifiers and editor
+/// focus can be tested without synthesizing AppKit events or opening a window.
 package func interviewKeyboardAction(
     keyCode: Int,
     isKeyDown: Bool,
@@ -25,6 +28,14 @@ package func interviewKeyboardAction(
     if keyCode == 53, isKeyDown, isTextEditor { // Escape ends editing only
         return .finishEditing
     }
+    if isTextEditor || hasModifiers { return .forward }
+    if keyCode == 126 || keyCode == 125 { // Up / Down; repeat is useful in lists
+        return isKeyDown ? (keyCode == 126 ? .moveUp : .moveDown) : .forward
+    }
+    if keyCode == 36 || keyCode == 76 { // Return / keypad Enter
+        if !isKeyDown || isAutoRepeat { return .consume }
+        return .acceptOrSubmit
+    }
     return .forward
 }
 
@@ -33,12 +44,15 @@ package func interviewHasChordModifiers(_ modifiers: NSEvent.ModifierFlags) -> B
     return !modifiers.intersection(chordModifiers).isEmpty
 }
 
-/// Window-level keyboard routing for the space-only interview. Space key-down
-/// triggers one action, repeats are ignored, and Space in the text editor is
-/// passed through as ordinary input. Escape only ends deliberate text editing.
+/// Window-level keyboard routing. Up/Down move through questions and the
+/// submit row; Space toggles capture; Enter accepts or submits. Text editors
+/// keep their ordinary Space/arrow/Enter behavior, and Escape leaves editing.
 @MainActor
 package protocol KeyboardRouting: AnyObject {
     var onSpace: (() -> Void)? { get set }
+    var onUp: (() -> Void)? { get set }
+    var onDown: (() -> Void)? { get set }
+    var onEnter: (() -> Void)? { get set }
     var onEscape: (() -> Void)? { get set }
     func install()
     func remove()
@@ -49,6 +63,9 @@ package final class KeyboardRouter: KeyboardRouting {
     private var monitor: Any?
 
     package var onSpace: (() -> Void)?
+    package var onUp: (() -> Void)?
+    package var onDown: (() -> Void)?
+    package var onEnter: (() -> Void)?
     package var onEscape: (() -> Void)?
 
     package func install() {
@@ -84,6 +101,15 @@ package final class KeyboardRouter: KeyboardRouting {
             return nil
         case .space:
             onSpace?()
+            return nil
+        case .moveUp:
+            onUp?()
+            return nil
+        case .moveDown:
+            onDown?()
+            return nil
+        case .acceptOrSubmit:
+            onEnter?()
             return nil
         case .finishEditing:
             onEscape?()

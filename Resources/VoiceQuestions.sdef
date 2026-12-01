@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="Voice Questions Terminology">
+    <suite name="Voice Questions Suite" code="VQst"
+           description="Inspect and drive the active Voice Questions interview.">
+        <command name="move up" code="VQmvVQup"
+                 description="Select the previous question, or the last question from the submit row.">
+            <cocoa class="VQMoveUpCommand"/>
+        </command>
+        <command name="move down" code="VQmvVQdn"
+                 description="Select the next question or the final submit row.">
+            <cocoa class="VQMoveDownCommand"/>
+        </command>
+        <command name="toggle recording" code="VQrcVQtg"
+                 description="Start or stop capture on the selected question, following the Space rules.">
+            <cocoa class="VQToggleRecordingCommand"/>
+        </command>
+        <command name="type answer" code="VQanVQtp"
+                 description="Replace the selected answer as an unaccepted draft and leave editing.">
+            <direct-parameter type="text" description="Synthetic or user-approved answer text."/>
+            <cocoa class="VQTypeAnswerCommand"/>
+        </command>
+        <command name="accept answer" code="VQanVQac"
+                 description="Accept the selected nonempty reviewed draft without changing the selection.">
+            <cocoa class="VQAcceptAnswerCommand"/>
+        </command>
+        <command name="submit answers" code="VQsbVQsb"
+                 description="Submit only when every question has an accepted answer or restored skip.">
+            <cocoa class="VQSubmitAnswersCommand"/>
+        </command>
+
+        <class name="application" code="capp" description="Voice Questions application.">
+            <cocoa class="NSApplication"/>
+            <property name="session id" code="VQsi" type="text" access="r"
+                      description="UUID of the active session, or an empty string.">
+                <cocoa key="vqSessionID"/>
+            </property>
+            <property name="selected row" code="VQsr" type="integer" access="r"
+                      description="One-based selected row; question count + 1 is the submit row.">
+                <cocoa key="vqSelectedRow"/>
+            </property>
+            <property name="question count" code="VQqc" type="integer" access="r"
+                      description="Number of questions, excluding the submit row.">
+                <cocoa key="vqQuestionCount"/>
+            </property>
+            <property name="current question id" code="VQqi" type="text" access="r"
+                      description="Stable ID of the selected question, or an empty string on the submit row.">
+                <cocoa key="vqCurrentQuestionID"/>
+            </property>
+            <property name="interview state" code="VQis" type="text" access="r"
+                      description="Current stage: ready, starting, recording, transcribing, answer, confirm, sending, or editing.">
+                <cocoa key="vqInterviewState"/>
+            </property>
+            <property name="answer text" code="VQat" type="text" access="r"
+                      description="Current draft or accepted answer text; query only when needed for local debugging.">
+                <cocoa key="vqAnswerText"/>
+            </property>
+            <property name="is recording" code="VQir" type="boolean" access="r"
+                      description="True only while the microphone is actively recording.">
+                <cocoa key="vqRecording"/>
+            </property>
+            <property name="all accepted" code="VQaa" type="boolean" access="r"
+                      description="True when every question has an accepted answer or restored skip.">
+                <cocoa key="vqAllAccepted"/>
+            </property>
+        </class>
+    </suite>
+</dictionary>

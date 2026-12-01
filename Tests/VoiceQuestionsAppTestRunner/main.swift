@@ -54,6 +54,9 @@ final class FakeSpeech: SpeechCapturing {
 @MainActor
 final class FakeKeyboard: KeyboardRouting {
     var onSpace: (() -> Void)?
+    var onUp: (() -> Void)?
+    var onDown: (() -> Void)?
+    var onEnter: (() -> Void)?
     var onEscape: (() -> Void)?
     var installCount = 0
     var removeCount = 0
@@ -119,7 +122,7 @@ final class TerminationCounter {
 }
 
 @MainActor
-func testCompleteVoiceStateMachineAndFinalSpace() throws {
+func testCompleteVoiceStateMachineAndFinalEnter() throws {
     let fixture = try AppFixture()
     defer { fixture.cleanup() }
     let model = fixture.model
@@ -155,27 +158,36 @@ func testCompleteVoiceStateMachineAndFinalSpace() throws {
     fixture.transcript("q1", "Первый ответ  {\n}")
     Harness.check(model.texts["q1"] == "Первый ответ", "transcript is cleaned")
     Harness.check(model.progress["q1"] == .draft, "transcript arrives as draft")
-    Harness.check(model.stage == .answer && model.spaceVerb == InterviewText.acceptVerb,
-                  "transcription completion refreshes the Space hint")
+    Harness.check(model.stage == .answer && model.spaceVerb == InterviewText.retryVerb
+        && model.enterVerb == InterviewText.acceptVerb,
+                  "transcription offers Space rerecord and separate Enter acceptance")
     let savedDraft = try fixture.store.loadDraft(fixture.input.sessionID)
     Harness.check(savedDraft.entries["q1"]?.state == .draft,
                   "transcript autosaves before acceptance")
 
-    model.handleSpace()
-    Harness.check(model.progress["q1"] == .answered && model.activeIndex == 1,
-                  "accept advances to q2")
+    model.handleReturn()
+    Harness.check(model.progress["q1"] == .answered && model.activeIndex == 0,
+                  "Enter accepts without changing the selected row")
+    model.moveDown()
+    Harness.check(model.activeIndex == 1 && !model.isSubmissionSelected,
+                  "Down explicitly selects q2")
 
     fixture.transcript("q2", "Второй ответ")
     try fixture.addAudio()
-    model.handleSpace()
-    Harness.check(model.allAccepted && model.stage == .confirm && model.activeIndex == 0,
-                  "last acceptance enters confirmation at index zero")
+    model.handleReturn()
+    Harness.check(model.allAccepted && model.stage == .answer && model.activeIndex == 1,
+                  "last acceptance stays on q2 until the user selects submit")
+    model.moveDown()
+    Harness.check(model.isSubmissionSelected && model.stage == .confirm,
+                  "Down from the last question selects the ready submit row")
     let beforeConfirmation = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(beforeConfirmation == nil,
                   "confirmation has not committed yet")
 
     model.handleSpace()
-    Harness.check(model.phase == .finished(.submitted), "final Space commits submitted result")
+    Harness.check(model.phase == .interviewing, "Space on the submit row never submits")
+    model.handleReturn()
+    Harness.check(model.phase == .finished(.submitted), "final Enter commits submitted result")
     let result = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(result?.status == .submitted && result?.items.count == 2,
                   "submitted result contains both items")
@@ -205,7 +217,8 @@ func testIncompleteBatchCannotSubmit() throws {
     let model = fixture.model
 
     fixture.transcript("q1", "Принятый ответ")
-    model.handleSpace()
+    model.handleReturn()
+    model.moveDown()
     fixture.transcript("q2", "Ещё черновик")
 
     Harness.check(model.progress["q2"] == .draft, "transcript remains an unaccepted draft")
@@ -214,9 +227,10 @@ func testIncompleteBatchCannotSubmit() throws {
     let result = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(result == nil && model.phase == .interviewing,
                   "an unanswered or unaccepted draft blocks submission")
-    model.handleSpace()
+    model.handleReturn()
     Harness.check(model.allAccepted, "the draft must be explicitly accepted first")
-    model.handleSpace()
+    model.moveDown()
+    model.handleReturn()
     let submitted = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(model.phase == .finished(.submitted)
         && submitted?.items.allSatisfy { $0.answerState == .answered } == true,
@@ -230,9 +244,9 @@ func testEditingAcceptedAnswerRequiresReacceptance() throws {
     let model = fixture.model
 
     fixture.transcript("q1", "Original answer")
-    model.handleSpace()
-    Harness.check(model.allAccepted && model.stage == .confirm,
-                  "one accepted answer reaches the final state")
+    model.handleReturn()
+    Harness.check(model.allAccepted && model.stage == .answer && !model.isSubmissionSelected,
+                  "one accepted answer remains on its question row")
 
     model.enterEditing()
     model.editDraft("Corrected answer")
@@ -242,10 +256,11 @@ func testEditingAcceptedAnswerRequiresReacceptance() throws {
     Harness.check(model.stage == .answer,
                   "the corrected answer returns to the acceptance stage")
 
-    model.handleSpace()
-    Harness.check(model.allAccepted && model.stage == .confirm,
+    model.handleReturn()
+    Harness.check(model.allAccepted && model.stage == .answer,
                   "the corrected answer must be accepted again")
-    model.handleSpace()
+    model.moveDown()
+    model.handleReturn()
     let result = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(result?.items.first?.answerText == "Corrected answer",
                   "submission contains the corrected, reaccepted text")
@@ -317,9 +332,11 @@ func testEditingNavigationAndLateTranscript() throws {
     fixture.keyboard.onEscape?()
     Harness.check(!model.isEditing && model.stage == .answer, "leaving editor restores answer stage")
 
-    model.handleSpace()
-    Harness.check(model.progress["q1"] == .answered && model.activeIndex == 1,
-                  "Space accepts the draft and advances in input order")
+    model.handleReturn()
+    Harness.check(model.progress["q1"] == .answered && model.activeIndex == 0,
+                  "Enter accepts the draft without moving the selection")
+    model.moveDown()
+    Harness.check(model.activeIndex == 1, "Down moves to the next question")
     fixture.transcript("q1", "late replacement")
     Harness.check(model.texts["q1"] == "typed answer with spaces",
                   "late transcript cannot replace accepted text")
@@ -329,7 +346,7 @@ func testEditingNavigationAndLateTranscript() throws {
 }
 
 @MainActor
-func testAcceptanceSaveFailureDoesNotAdvance() throws {
+func testAcceptanceSaveFailureKeepsDraft() throws {
     let fixture = try AppFixture()
     defer { fixture.cleanup() }
     let model = fixture.model
@@ -340,7 +357,7 @@ func testAcceptanceSaveFailureDoesNotAdvance() throws {
     try FileManager.default.moveItem(at: sessionURL, to: backupURL)
     FileManager.default.createFile(atPath: sessionURL.path, contents: Data("not a directory".utf8))
 
-    model.handleSpace()
+    model.handleReturn()
     Harness.check(model.phase == .interviewing && model.activeIndex == 0,
                   "failed acceptance save stays on the current question")
     Harness.check(model.progress["q1"] == .draft && model.currentTranscript == "Synthetic answer",
@@ -371,7 +388,7 @@ func testSaveFailureSurvivesPriorSpeechFailure() throws {
     fixture.keyboard.onEscape?()
     Harness.check(!model.failureHint.isEmpty && model.statusText == model.failureHint,
                   "a draft-save failure remains visible after a prior microphone failure")
-    model.handleSpace()
+    model.handleReturn()
     Harness.check(model.progress["q1"] == .draft && model.stage == .answer
         && model.statusText == model.failureHint && !model.failureHint.isEmpty,
         "a failed acceptance save stays retryable and keeps its error visible")
@@ -404,22 +421,25 @@ func testCommitFailureCanRetry() throws {
     defer { fixture.cleanup() }
     let model = fixture.model
     fixture.transcript("q1", "Первый ответ")
-    model.handleSpace()
+    model.handleReturn()
+    model.moveDown()
     fixture.transcript("q2", "Второй ответ")
-    model.handleSpace()
-    Harness.check(model.allAccepted, "retry test reaches complete-batch confirmation")
+    model.handleReturn()
+    model.moveDown()
+    Harness.check(model.allAccepted && model.isSubmissionSelected,
+                  "retry test reaches the selected complete-batch submit row")
     let inputURL = fixture.store.inputURL(fixture.input.sessionID)
     let saved = try Data(contentsOf: inputURL)
 
     try Data("broken".utf8).write(to: inputURL)
-    model.handleSpace()
+    model.handleReturn()
     Harness.check(model.phase == .interviewing && model.stage == .confirm,
                   "failed commit returns to retryable submit state")
     Harness.check(!model.failureHint.isEmpty && model.statusText == model.failureHint,
                   "failed commit keeps its error visible in the confirmation status")
 
     try saved.write(to: inputURL)
-    model.handleSpace()
+    model.handleReturn()
     Harness.check(model.phase == .finished(.submitted), "retry commits after input recovery")
 }
 
@@ -458,10 +478,14 @@ func testDraftRestoreAndSkippedCompatibility() throws {
         "a closed drafting session can reclaim a dead app lock")
 
     fixture.transcript("q2", "accepted draft")
-    fixture.model.handleSpace()
-    Harness.check(fixture.model.allAccepted && fixture.model.stage == .confirm,
+    fixture.model.handleReturn()
+    Harness.check(fixture.model.allAccepted && fixture.model.stage == .answer,
                   "a restored skip counts as a completed decision")
-    fixture.model.handleSpace()
+    fixture.model.moveDown()
+    fixture.model.moveDown()
+    Harness.check(fixture.model.isSubmissionSelected,
+                  "navigation crosses the restored skipped row to the submit row")
+    fixture.model.handleReturn()
     let result = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(result?.status == .submitted
         && result?.items.map(\.answerState) == [.answered, .answered, .skipped],
@@ -484,9 +508,11 @@ func testFailedSpeechHintDoesNotLeakAcrossEditsOrQuestions() throws {
     Harness.check(model.failureHint.isEmpty && model.statusText.isEmpty
         && model.stage == .answer,
         "typing a replacement clears the old speech failure")
-    model.handleSpace()
-    Harness.check(model.activeIndex == 1 && model.progress["q1"] == .answered,
+    model.handleReturn()
+    Harness.check(model.activeIndex == 0 && model.progress["q1"] == .answered,
                   "the typed replacement can be accepted")
+    model.moveDown()
+    Harness.check(model.activeIndex == 1, "Down selects the next question after acceptance")
 
     model.enterEditing()
     fixture.keyboard.onEscape?()
@@ -651,8 +677,59 @@ func testAutosaveFailureAndSmallHelpers() throws {
         == InterviewText.acceptLastVerb, "last accept verb is selected")
     Harness.check(InterviewText.confirmStatus == "Все ответы готовы"
         && InterviewText.submitVerb == "Отправить все ответы агенту",
-        "final Space hint clearly describes sending all answers")
+        "final Enter hint clearly describes sending all answers")
     Harness.check(model.audioFileURL(for: "q1") == nil, "removed playback has no audio URL")
+}
+
+@MainActor
+func testArrowSelectionAndScriptedDraft() throws {
+    let fixture = try AppFixture(questions: [
+        Question(id: "q1", prompt: "One"), Question(id: "q2", prompt: "Two"),
+        Question(id: "q3", prompt: "Three"),
+    ])
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    model.moveUp()
+    Harness.check(model.activeIndex == 0 && !model.isSubmissionSelected,
+                  "Up at the first question respects the boundary")
+    fixture.keyboard.onDown?()
+    Harness.check(model.activeIndex == 1, "the keyboard Down closure reaches the model")
+    model.moveDown()
+    model.moveDown()
+    Harness.check(model.isSubmissionSelected && model.activeIndex == 2,
+                  "Down after the last question selects submit")
+    model.moveDown()
+    Harness.check(model.isSubmissionSelected, "Down on submit respects the boundary")
+    model.handleSpace()
+    Harness.check(fixture.speech.startedQuestionIDs.isEmpty,
+                  "Space on submit cannot start a hidden question's microphone")
+    model.handleReturn()
+    let blocked = try fixture.store.loadResult(fixture.input.sessionID)
+    Harness.check(blocked == nil && model.stage == .confirm
+        && model.enterVerb.isEmpty && model.statusText == InterviewText.incompleteStatus,
+        "Enter on an incomplete submit row is blocked and explained")
+
+    model.moveUp()
+    Harness.check(!model.isSubmissionSelected && model.currentQuestion?.id == "q3",
+                  "Up from submit selects the last question")
+    model.setAnswerDraft("Scripted draft with spaces")
+    Harness.check(model.progress["q3"] == .draft && !model.isEditing,
+                  "AppleScript draft entry leaves an unaccepted non-editing answer")
+    let saved = try fixture.store.loadDraft(fixture.input.sessionID)
+    Harness.check(saved.entries["q3"]?.text == "Scripted draft with spaces",
+                  "AppleScript draft entry autosaves through the real store")
+    fixture.keyboard.onEnter?()
+    Harness.check(model.progress["q3"] == .answered && model.activeIndex == 2,
+                  "the keyboard Enter closure accepts without advancing")
+
+    model.moveUp()
+    model.handleSpace()
+    let busyIndex = model.activeIndex
+    model.moveUp()
+    model.moveDown()
+    Harness.check(model.activeIndex == busyIndex && !model.isSubmissionSelected,
+                  "arrows cannot detach startup/capture from its question")
 }
 
 func testStartupStopQueue() {
@@ -697,8 +774,22 @@ func testKeyboardEventPolicy() {
                   "modified Space is left to macOS")
     Harness.check(action(53, editor: true) == .finishEditing,
                   "Escape exits deliberate text editing")
-    Harness.check(action(53) == .forward && action(125) == .forward,
-                  "other keyboard input cannot skip or select a question")
+    Harness.check(action(126) == .moveUp && action(125) == .moveDown,
+                  "Up and Down select interview rows")
+    Harness.check(action(126, repeatKey: true) == .moveUp,
+                  "held arrows support ordinary list navigation")
+    Harness.check(action(125, editor: true) == .forward
+        && action(126, modifiers: true) == .forward,
+        "editor arrows and modified arrows remain ordinary text/system input")
+    Harness.check(action(36) == .acceptOrSubmit && action(76) == .acceptOrSubmit,
+                  "Return and keypad Enter accept or submit")
+    Harness.check(action(36, down: false) == .consume
+        && action(36, repeatKey: true) == .consume,
+        "Enter repeats and key-up cannot submit twice")
+    Harness.check(action(36, editor: true) == .forward,
+                  "Enter in the answer editor inserts a newline")
+    Harness.check(action(53) == .forward && action(12) == .forward,
+                  "unassigned keyboard input cannot skip or submit")
     Harness.check(!interviewHasChordModifiers([.capsLock])
         && !interviewHasChordModifiers([.function, .help])
         && interviewHasChordModifiers([.command]),
@@ -708,13 +799,13 @@ func testKeyboardEventPolicy() {
 @MainActor
 func runTests() {
     let tests: [@MainActor () throws -> Void] = [
-        testCompleteVoiceStateMachineAndFinalSpace,
+        testCompleteVoiceStateMachineAndFinalEnter,
         testIncompleteBatchCannotSubmit,
         testEditingAcceptedAnswerRequiresReacceptance,
         testSpaceDoesNotSubmitWhileCaptureBusy,
         testSilentTranscriptRetriesSameQuestion,
         testEditingNavigationAndLateTranscript,
-        testAcceptanceSaveFailureDoesNotAdvance,
+        testAcceptanceSaveFailureKeepsDraft,
         testSaveFailureSurvivesPriorSpeechFailure,
         testEditingIsBlockedWhileCaptureIsBusy,
         testCommitFailureCanRetry,
@@ -724,6 +815,7 @@ func runTests() {
         testCloseKeepsDraftAndMakesSessionResumable,
         testPrepareFailuresAndCompletedSession,
         testAutosaveFailureAndSmallHelpers,
+        testArrowSelectionAndScriptedDraft,
     ]
     for test in tests {
         do { try test() } catch {

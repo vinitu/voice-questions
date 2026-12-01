@@ -2,10 +2,10 @@ import SwiftUI
 import VoiceQuestionsAppCore
 import VoiceQuestionsCore
 
-// The space-only interview window, matching docs/space-only-interview-mockup.html:
-// left — vertical question list with row states («Не отвечен», mic «Запись»,
-// «Отвечен», «Пропущен»); right — question, answer area, footer hint with
-// the Space verb. Space is the single control; Esc only ends editing.
+// Arrow-navigable interview matching the mockup:
+// left — vertical question list with row states and a submit row; right —
+// question, answer area, and Space/Enter hints. Up/Down select, Space toggles
+// recording, Enter accepts a draft or submits from the selected ready row.
 
 struct RootView: View {
     @State private var model: SessionViewModel?
@@ -40,6 +40,9 @@ struct RootView: View {
         }
         .onDisappear {
             model?.closeWithoutSubmitting()
+            if InterviewScriptingRegistry.shared.model === model {
+                InterviewScriptingRegistry.shared.model = nil
+            }
         }
         .frame(minWidth: 720, minHeight: 480)
     }
@@ -59,6 +62,7 @@ struct RootView: View {
         let prepared = SessionViewModel()
         prepared.prepare(sessionID: id)
         model = prepared
+        InterviewScriptingRegistry.shared.model = prepared
         NSApp.activate(ignoringOtherApps: true)
     }
 }
@@ -85,13 +89,14 @@ private struct InterviewContentView: View {
                     QuestionRow(
                         prompt: question.prompt,
                         progress: model.progress[question.id] ?? .unanswered,
-                        isCurrent: !model.allAccepted && model.currentQuestion?.id == question.id,
+                        isCurrent: !model.isSubmissionSelected
+                            && model.currentQuestion?.id == question.id,
                         isRecording: model.speech?.recordingQuestionID == question.id
                             && (model.speech?.phase.isRecording ?? false))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                 }
-                SubmissionRow(isReady: model.allAccepted)
+                SubmissionRow(isReady: model.allAccepted, isCurrent: model.isSubmissionSelected)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
             }
@@ -105,23 +110,32 @@ private struct InterviewContentView: View {
 
     private var detail: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(model.currentQuestion?.prompt ?? "")
-                .font(.title3.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let context = model.currentQuestion?.context, !context.isEmpty {
-                Text(context)
-                    .foregroundStyle(.secondary)
+            if model.isSubmissionSelected {
+                Image(systemName: "paperplane.fill")
+                    .font(.title2)
+                    .foregroundStyle(model.allAccepted ? Color.accentColor : Color.secondary)
+                Text(model.allAccepted ? InterviewText.confirmStatus : InterviewText.incompleteStatus)
+                    .font(.title3.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
-            }
+            } else {
+                Text(model.currentQuestion?.prompt ?? "")
+                    .font(.title3.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
 
-            if let choices = model.currentQuestion?.choices, !choices.isEmpty {
-                Text("Варианты: " + choices.map(\.label).joined(separator: " · "))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+                if let context = model.currentQuestion?.context, !context.isEmpty {
+                    Text(context)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-            answerArea
+                if let choices = model.currentQuestion?.choices, !choices.isEmpty {
+                    Text("Варианты: " + choices.map(\.label).joined(separator: " · "))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+                answerArea
+            }
 
             hint
         }
@@ -189,6 +203,13 @@ private struct InterviewContentView: View {
                     Text(model.spaceVerb).font(.callout)
                         .foregroundStyle(.secondary)
                 }
+                if !model.enterVerb.isEmpty {
+                    Text(InterviewText.enterKey).font(.callout.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.5)))
+                    Text(model.enterVerb).font(.callout)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .animation(.none, value: model.stage)
@@ -240,6 +261,7 @@ private struct QuestionRow: View {
 
 private struct SubmissionRow: View {
     let isReady: Bool
+    let isCurrent: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -252,7 +274,7 @@ private struct SubmissionRow: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 10)
         .background(
-            isReady ? Color.accentColor.opacity(0.12) : .clear,
+            isCurrent ? Color.accentColor.opacity(0.12) : .clear,
             in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .combine)
     }
