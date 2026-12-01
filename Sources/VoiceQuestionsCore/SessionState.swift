@@ -103,13 +103,16 @@ public struct DraftEntry: Codable, Equatable, Sendable {
     /// File name (inside the session directory) of the latest local audio
     /// recording for playback and draft recovery; removed on submit/discard.
     public var audioFile: String?
+    /// The offered choice the answer was taken from, when it came from a choice button.
+    public var choiceID: String?
 
     public init(state: DraftEntryState, text: String?, updatedAtUnix: Double,
-                audioFile: String? = nil) {
+                audioFile: String? = nil, choiceID: String? = nil) {
         self.state = state
         self.text = text
         self.updatedAtUnix = updatedAtUnix
         self.audioFile = audioFile
+        self.choiceID = choiceID
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -117,6 +120,7 @@ public struct DraftEntry: Codable, Equatable, Sendable {
         case text
         case updatedAtUnix = "updated_at_unix"
         case audioFile = "audio_file"
+        case choiceID = "choice_id"
     }
 }
 

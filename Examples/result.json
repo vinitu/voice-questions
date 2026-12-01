@@ -6,23 +6,52 @@
     {
       "question": {
         "id": "meeting-day",
+        "title": "День пробной встречи",
         "prompt": "На какой день назначить пробную встречу?",
         "context": "В учебном расписании есть два свободных дня.",
         "choices": [
-          {"id": "wed", "label": "Среда"},
-          {"id": "thu", "label": "Четверг"}
+          {
+            "id": "wed",
+            "label": "Среда"
+          },
+          {
+            "id": "thu",
+            "label": "Четверг"
+          }
         ],
         "source_ref": "example:training-schedule"
       },
       "answer_state": "answered",
-      "answer_text": "В четверг после обеда."
+      "answer_text": "Четверг",
+      "choice_id": "thu"
     },
     {
       "question": {
         "id": "reminder",
+        "title": "Напоминание о встрече",
         "prompt": "Нужно ли напоминание за день до встречи?"
       },
       "answer_state": "unanswered",
+      "answer_text": null
+    },
+    {
+      "question": {
+        "id": "venue",
+        "title": "Место встречи",
+        "prompt": "Где провести встречу?",
+        "context": "Подходят кабинет или онлайн.",
+        "choices": [
+          {
+            "id": "office",
+            "label": "В кабинете"
+          },
+          {
+            "id": "online",
+            "label": "Онлайн"
+          }
+        ]
+      },
+      "answer_state": "skipped",
       "answer_text": null
     }
   ]

@@ -60,9 +60,11 @@ func makeInput(_ questions: [Question]) -> SessionInput {
 
 func makeQuestion(
     id: String = "q1", prompt: String = "Вопрос?",
-    context: String? = nil, choices: [QuestionChoice]? = nil, sourceRef: String? = nil
+    context: String? = nil, choices: [QuestionChoice]? = nil, sourceRef: String? = nil,
+    title: String? = nil
 ) -> Question {
-    Question(id: id, prompt: prompt, context: context, choices: choices, sourceRef: sourceRef)
+    Question(id: id, prompt: prompt, context: context, choices: choices, sourceRef: sourceRef,
+             title: title)
 }
 
 func expectError(_ expected: ValidationError, _ input: SessionInput, _ why: String) {
@@ -165,6 +167,106 @@ func testRejectsChoiceProblems() {
         makeInput([makeQuestion(choices: [
             QuestionChoice(id: "a", label: "Первый"), QuestionChoice(id: "a", label: "Второй"),
         ])]), "dup choice id")
+}
+
+func testQuestionTitle() throws {
+    expectError(
+        .emptyTitle(questionID: "q1"),
+        makeInput([makeQuestion(title: "   ")]), "blank title")
+    do {
+        try validateSessionInput(makeInput([makeQuestion(title: "Склад: продление")]), limits: limits)
+        Harness.check(true, "")
+    } catch {
+        Harness.check(false, "a short title was rejected: \(error)")
+    }
+
+    let over = String(repeating: "н", count: 6)
+    let strict = InputLimits(maxTitleBytes: 10)
+    do {
+        try validateSessionInput(makeInput([makeQuestion(title: over)]), limits: strict)
+        Harness.check(false, "an oversize title must fail")
+    } catch let error as ValidationError {
+        Harness.check(error == .limitExceeded(
+            field: "title", actualBytes: over.utf8.count, limitBytes: 10),
+            "an oversize title reports its field and the limit")
+    }
+
+    // The title travels through JSON and is optional on input.
+    let withTitle = makeQuestion(prompt: "Полный текст вопроса", title: "Короткое название")
+    let data = try JSONEncoder().encode(withTitle)
+    Harness.check(try JSONDecoder().decode(Question.self, from: data) == withTitle,
+                  "a question with a title round-trips")
+    let json = String(decoding: data, as: UTF8.self)
+    Harness.check(json.contains("\"title\""), "the title is encoded under the title key")
+    let plain = try JSONEncoder().encode(makeQuestion())
+    Harness.check(!String(decoding: plain, as: UTF8.self).contains("title"),
+                  "a question without a title encodes no title key")
+    let legacy = Data(#"{"id":"q1","prompt":"Вопрос?"}"#.utf8)
+    Harness.check(try JSONDecoder().decode(Question.self, from: legacy).title == nil,
+                  "an input without a title still loads")
+}
+
+func testResultChoiceID() throws {
+    let choices = [QuestionChoice(id: "a", label: "Первый"), QuestionChoice(id: "b", label: "Второй")]
+    let question = makeQuestion(choices: choices)
+    let batch = makeInput([question])
+
+    func result(_ item: ResultItem) -> SessionResult {
+        SessionResult(schemaVersion: 1, sessionID: sessionID, status: .submitted, items: [item])
+    }
+    func accepts(_ item: ResultItem, _ why: String) {
+        do { try validateSessionResult(result(item), against: batch); Harness.check(true, "") }
+        catch { Harness.check(false, "\(why): rejected with \(error)") }
+    }
+    func rejects(_ item: ResultItem, _ why: String) {
+        do {
+            try validateSessionResult(result(item), against: batch)
+            Harness.check(false, "\(why): expected a failure")
+        } catch { Harness.check(true, "") }
+    }
+
+    accepts(ResultItem(question: question, answerState: .answered, answerText: "Первый",
+                       choiceID: "a"), "an answer taken from a choice")
+    accepts(ResultItem(question: question, answerState: .answered, answerText: "Свой ответ"),
+            "a free answer without a choice id")
+    rejects(ResultItem(question: question, answerState: .answered, answerText: "Первый",
+                       choiceID: "zzz"), "an unknown choice id")
+    rejects(ResultItem(question: question, answerState: .answered, answerText: "Второй",
+                       choiceID: "a"), "a choice id that disagrees with the answer text")
+    rejects(ResultItem(question: question, answerState: .skipped, answerText: nil,
+                       choiceID: "a"), "a choice id on a cancelled question")
+    do {
+        // The input question offers no choices at all.
+        let bare = makeInput([makeQuestion()])
+        try validateSessionResult(
+            result(ResultItem(question: makeQuestion(), answerState: .answered,
+                              answerText: "Первый", choiceID: "a")),
+            against: bare)
+        Harness.check(false, "a choice id on a question that offers no choices must fail")
+    } catch { Harness.check(true, "") }
+
+    let item = ResultItem(question: question, answerState: .answered, answerText: "Первый",
+                          choiceID: "a")
+    let data = try JSONEncoder().encode(item)
+    Harness.check(String(decoding: data, as: UTF8.self).contains("\"choice_id\":\"a\""),
+                  "the choice id is encoded under choice_id")
+    Harness.check(try JSONDecoder().decode(ResultItem.self, from: data) == item,
+                  "an item with a choice id round-trips")
+    let freeData = try JSONEncoder().encode(
+        ResultItem(question: question, answerState: .answered, answerText: "Свой ответ"))
+    Harness.check(!String(decoding: freeData, as: UTF8.self).contains("choice_id"),
+                  "an item without a choice id encodes no choice_id key")
+    let old = Data(#"{"question":{"id":"q1","prompt":"Вопрос?"},"answer_state":"unanswered","answer_text":null}"#.utf8)
+    let decodedOld = try JSONDecoder().decode(ResultItem.self, from: old)
+    Harness.check(decodedOld.choiceID == nil && decodedOld.answerState == .unanswered,
+                  "a result written before choice_id still decodes")
+
+    // Cancelled questions count as decided; unanswered ones make the result partial.
+    let partial = SessionResult(
+        schemaVersion: 1, sessionID: sessionID, status: .partial,
+        items: [ResultItem(question: question, answerState: .unanswered, answerText: nil)])
+    do { try validateSessionResult(partial, against: batch); Harness.check(true, "") }
+    catch { Harness.check(false, "a partial result with an unanswered item was rejected: \(error)") }
 }
 
 func testLoadFromDisk() throws {
@@ -581,6 +683,8 @@ let tests: [() throws -> Void] = [
     testRejectsEmptyIDsAndPrompts,
     testRejectsLimitExceededFields,
     testRejectsChoiceProblems,
+    testQuestionTitle,
+    testResultChoiceID,
     testLoadFromDisk,
     testResultBinding,
     testResultStatusMatchesItems,
