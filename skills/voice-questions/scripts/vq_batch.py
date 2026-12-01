@@ -96,6 +96,14 @@ def build_question(index, raw):
     return question
 
 
+def same_session(left, right):
+    """Session ids are UUIDs: the app writes them in capitals, so compare the values."""
+    try:
+        return uuid.UUID(str(left)) == uuid.UUID(str(right))
+    except ValueError:
+        return False
+
+
 def write_private(path, content):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     descriptor = os.open(path, flags, 0o600)
@@ -155,7 +163,7 @@ def summarize(args):
 
     if result.get("schema_version") != SCHEMA_VERSION:
         fail("the result has an unsupported schema_version", 3)
-    if result.get("session_id") != source.get("session_id"):
+    if not same_session(result.get("session_id"), source.get("session_id")):
         fail("the result belongs to another session", 3)
     status = result.get("status")
     if status not in ("submitted", "partial"):

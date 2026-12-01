@@ -142,6 +142,11 @@ if helper.is_file():
                         and report["items"][0]["source_ref"] == "synthetic:one",
                         "summarize keeps choice_id and source_ref")
 
+            # the app writes the session id in capitals; it is the same session
+            result["session_id"] = made["session_id"].upper()
+            answers.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            require(run_helper("summarize", str(scratch / "batch")).returncode == 0,
+                    "summarize must accept the session id in capitals")
             result["session_id"] = str(uuid.uuid4())
             answers.write_text(json.dumps(result), encoding="utf-8")
             require(run_helper("summarize", str(scratch / "batch")).returncode == 3,
