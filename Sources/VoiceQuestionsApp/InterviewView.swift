@@ -262,7 +262,7 @@ private struct InterviewContentView: View {
                     .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1))
             .overlay(alignment: .topLeading) {
                 if model.currentTranscript.isEmpty {
-                    Text("Распознанный или набранный ответ появится здесь")
+                    Text("Нажмите пробел и говорите или просто печатайте")
                         .font(.callout)
                         .foregroundStyle(Color.secondary.opacity(0.6))
                         .padding(10)
@@ -287,30 +287,24 @@ private struct InterviewContentView: View {
 
     private var hint: some View {
         HStack(spacing: 8) {
-            if model.isEditing {
-                KeyCap(InterviewText.escKey)
-                Text(InterviewText.finishEditingVerb).font(.callout)
+            if !model.statusText.isEmpty {
+                Text(model.statusText).font(.callout)
+                    .foregroundStyle(statusColor).monospacedDigit()
+            }
+            if !model.spaceVerb.isEmpty {
+                KeyCap(InterviewText.spaceKey)
+                Text(model.spaceVerb).font(.callout)
                     .foregroundStyle(.secondary)
-            } else {
-                if !model.statusText.isEmpty {
-                    Text(model.statusText).font(.callout)
-                        .foregroundStyle(statusColor).monospacedDigit()
-                }
-                if !model.spaceVerb.isEmpty {
-                    KeyCap(InterviewText.spaceKey)
-                    Text(model.spaceVerb).font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                if !model.enterVerb.isEmpty {
-                    KeyCap(InterviewText.enterKey)
-                    Text(model.enterVerb).font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                if !model.cancelVerb.isEmpty {
-                    KeyCap(InterviewText.escKey)
-                    Text(model.cancelVerb).font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+            }
+            if !model.enterVerb.isEmpty {
+                KeyCap(InterviewText.enterKey)
+                Text(model.enterVerb).font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            if !model.cancelVerb.isEmpty {
+                KeyCap(InterviewText.escKey)
+                Text(model.cancelVerb).font(.callout)
+                    .foregroundStyle(.secondary)
             }
         }
         .animation(.none, value: model.stage)

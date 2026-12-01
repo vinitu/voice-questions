@@ -6,9 +6,10 @@ import VoiceQuestionsCore
 // Arrow/Space/Enter/Esc interview state machine:
 //   Up/Down select a question or the submit row; Space starts/stops capture on a
 //   question (a recognised answer is accepted on its own and the next row is
-//   selected) and sends the batch from the submit row; Enter accepts typed or
-//   edited text; Esc cancels a question that has no decision yet.
-//   A click on an offered choice accepts it and moves on.
+//   selected) and sends the batch from the submit row; any printable key starts
+//   typing the answer, Enter accepts it and moves on (Control+Return is a line
+//   break); Esc cancels a question that has no decision yet, or gives back the
+//   answer that was being edited. A click on an offered choice accepts it.
 // Capture remains bound to its question while navigation is busy-blocked.
 
 /// Interview phases mirroring the mockup:
@@ -77,6 +78,10 @@ package final class SessionViewModel: ObservableObject {
     /// Set while a recording started on a question that already had a decision: its
     /// transcript may replace that answer. Without it a late transcript never does.
     private var rerecordingQuestionID: String?
+    /// The accepted answer of a decided question while it is being edited, so Esc can
+    /// give it back.
+    private var editSnapshot: (questionID: String, text: String, choiceID: String?,
+                               progress: QuestionProgress)?
 
     let store: SessionStore
     package let keyboard: any KeyboardRouting
@@ -167,7 +172,8 @@ package final class SessionViewModel: ObservableObject {
             keyboard.onUp = { [weak self] in self?.moveUp() }
             keyboard.onDown = { [weak self] in self?.moveDown() }
             keyboard.onEnter = { [weak self] in self?.handleReturn() }
-            keyboard.onEscape = { [weak self] in self?.leaveEditing() }
+            keyboard.onEscape = { [weak self] in self?.escapeInEditor() }
+            keyboard.onStartTyping = { [weak self] in self?.beginTyping() ?? false }
             keyboard.onCancel = { [weak self] in self?.cancelCurrent() }
             speechDebugLog.line("prepare: installing keyboard")
             keyboard.install()
@@ -231,9 +237,14 @@ package final class SessionViewModel: ObservableObject {
         guard phase == .interviewing else { return }
         if isEditing {
             stage = .editing
+            statusText = failureHint
             spaceVerb = ""
-            enterVerb = ""
-            cancelVerb = ""
+            let hasText = !currentTranscript
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            enterVerb = hasText
+                ? InterviewText.acceptVerbOrLastVerb(activeIndex: activeIndex, count: questions.count)
+                : ""
+            cancelVerb = editSnapshot != nil ? InterviewText.restoreVerb : InterviewText.cancelVerb
             return
         }
         if committing {
@@ -382,12 +393,17 @@ package final class SessionViewModel: ObservableObject {
         refreshStage()
     }
 
-    /// Enter accepts the selected reviewed draft. It does nothing on the submit row:
-    /// the batch is sent with Space.
+    /// Enter accepts the typed or edited text and selects the next row. While the
+    /// answer editor is focused it accepts what is being typed. It does nothing on the
+    /// submit row: the batch is sent with Space.
     package func handleReturn() {
         guard !closedWithoutSubmission, phase == .interviewing,
-              !isEditing, !committing, !isSubmissionSelected else { return }
-        acceptCurrent()
+              !committing, !isSubmissionSelected else { return }
+        if isEditing {
+            acceptTyped()
+        } else if acceptCurrent() {
+            advanceAfterDecision()
+        }
     }
 
     /// A transcript arrived for the current recording. A recognised answer is accepted
@@ -434,21 +450,24 @@ package final class SessionViewModel: ObservableObject {
 
     /// Enter on a question accepts its nonempty draft without changing the
     /// user's selection. Up/Down explicitly choose the next question or submit.
-    package func acceptCurrent() {
+    @discardableResult
+    package func acceptCurrent() -> Bool {
         guard let question = currentQuestion,
               let currentProgress = progress[question.id],
               currentProgress == .draft || currentProgress == .unanswered,
               let text = texts[question.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty
-        else { return }
+        else { return false }
+        texts[question.id] = text
         progress[question.id] = .answered
         guard autosave() else {
             progress[question.id] = currentProgress
             refreshStage()
-            return
+            return false
         }
         failureHint = ""
         refreshStage()
+        return true
     }
 
     // MARK: choices and cancelling
@@ -546,6 +565,7 @@ package final class SessionViewModel: ObservableObject {
             speechFailureQuestionID = nil
         }
         autosave()
+        refreshStage()
     }
 
     /// AppleScript draft entry follows the same state and autosave rules as
@@ -571,14 +591,73 @@ package final class SessionViewModel: ObservableObject {
         guard !closedWithoutSubmission, phase == .interviewing,
               currentQuestion != nil,
               !(speech?.phase.isBusy ?? false) else { return }
+        guard !isEditing, let question = currentQuestion else { return }
+        if let state = progress[question.id], state == .answered || state == .skipped {
+            editSnapshot = (question.id, texts[question.id] ?? "", choiceIDs[question.id], state)
+        } else {
+            editSnapshot = nil
+        }
         isEditing = true
-        stage = .editing
-        cancelVerb = ""
+        refreshStage()
         // The editor view picks the focus up from isEditing (FocusState).
+    }
+
+    /// A printable key outside the editor starts the answer: no click is needed.
+    /// Returns whether typing started, so the key can be passed on to the editor.
+    package func beginTyping() -> Bool {
+        guard !closedWithoutSubmission, phase == .interviewing, !committing,
+              !isSubmissionSelected, currentQuestion != nil,
+              !(speech?.phase.isBusy ?? false) else { return false }
+        enterEditing()
+        return isEditing
+    }
+
+    /// Enter in the editor: the typed text becomes the accepted answer and the next
+    /// row is selected. An empty field is not an answer.
+    private func acceptTyped() {
+        guard let question = currentQuestion else { return }
+        let text = (texts[question.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let previousText = texts[question.id]
+        let previousProgress = progress[question.id] ?? .unanswered
+        texts[question.id] = text
+        choiceIDs[question.id] = nil
+        progress[question.id] = .answered
+        guard autosave() else {
+            texts[question.id] = previousText
+            progress[question.id] = previousProgress
+            refreshStage()
+            return
+        }
+        editSnapshot = nil
+        isEditing = false
+        resignFocus()
+        failureHint = ""
+        speechFailureQuestionID = nil
+        advanceAfterDecision()
+    }
+
+    /// Esc in the editor. If an accepted answer was being edited, it comes back as it
+    /// was; otherwise the question is cancelled, as Esc does everywhere else.
+    package func escapeInEditor() {
+        guard !closedWithoutSubmission, phase == .interviewing, isEditing,
+              let question = currentQuestion else { return }
+        if let snapshot = editSnapshot, snapshot.questionID == question.id {
+            texts[question.id] = snapshot.text
+            choiceIDs[question.id] = snapshot.choiceID
+            progress[question.id] = snapshot.progress
+            autosave()
+            leaveEditing()
+            return
+        }
+        isEditing = false
+        resignFocus()
+        cancelCurrent()
     }
 
     package func leaveEditing() {
         guard !closedWithoutSubmission else { return }
+        editSnapshot = nil
         isEditing = false
         resignFocus()
         refreshStage()
@@ -732,7 +811,7 @@ package enum InterviewText {
     package static let unansweredNote = "Эти вопросы уйдут агенту как неотвеченные:"
     package static let recordingName = "Записывается"
     static let retryVerb = "Записать заново"
-    package static let finishEditingVerb = "Закончить правку"
+    package static let restoreVerb = "Вернуть ответ"
     package static let recordingLabel = "Запись"
     static let transcribingStatus = "Распознаём…"
     static let startingStatus = "Запускаем микрофон…"

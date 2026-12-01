@@ -1,6 +1,6 @@
 # Task: One-window interview with Space
 
-> **Current behaviour.** This plan is the original design. Where it differs, [README.md](../README.md) and [requirements.md](requirements.md) win: Up/Down select any row, Space starts and stops recording (a recognised answer is accepted on its own and the next row is selected; Space on an answered question records again; Space on the final row sends the batch), Enter accepts typed text, Esc cancels a question, rows show one icon and a short title with no text status, offered choices are buttons that answer with a click, and a batch with unanswered questions can be sent and is exported as `partial`.
+> **Current behaviour.** This plan is the original design. Where it differs, [README.md](../README.md) and [requirements.md](requirements.md) win: Up/Down select any row, Space starts and stops recording (a recognised answer is accepted on its own and the next row is selected; Space on an answered question records again; Space on the final row sends the batch), typing starts an answer without a click and Enter accepts it, Esc cancels a question, rows show one icon and a short title with no text status, offered choices are buttons that answer with a click, and a batch with unanswered questions can be sent and is exported as `partial`.
 
 ## Plan
 

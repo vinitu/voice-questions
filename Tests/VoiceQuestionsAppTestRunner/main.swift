@@ -59,6 +59,7 @@ final class FakeKeyboard: KeyboardRouting {
     var onEnter: (() -> Void)?
     var onEscape: (() -> Void)?
     var onCancel: (() -> Void)?
+    var onStartTyping: (() -> Bool)?
     var installCount = 0
     var removeCount = 0
     func install() { installCount += 1 }
@@ -310,11 +311,15 @@ func testEscapeIgnoresDecidedQuestionsAndEditing() throws {
     model.enterEditing()
     model.editDraft("Черновик")
     model.cancelCurrent()
-    Harness.check(model.isEditing && model.progress["q2"] == .draft && model.cancelVerb.isEmpty,
-                  "while editing, Esc is only the leave-editing key")
-    model.leaveEditing()
-    Harness.check(!model.isEditing && model.progress["q2"] == .draft,
-                  "leaving the editor keeps the draft")
+    Harness.check(model.isEditing && model.progress["q2"] == .draft,
+                  "the outside-editor cancel does nothing while the editor is open")
+    Harness.check(model.cancelVerb == InterviewText.cancelVerb
+        && model.enterVerb == InterviewText.acceptLastVerb,
+        "while typing, the hints are Enter to accept and Esc to cancel the question")
+    model.escapeInEditor()
+    Harness.check(!model.isEditing && model.progress["q2"] == .skipped && model.texts["q2"] == ""
+        && model.isSubmissionSelected,
+        "Esc in the editor cancels an undecided question and drops what was typed")
 }
 
 @MainActor
@@ -394,6 +399,86 @@ func testCancelledQuestionCanBeRecordedAgain() throws {
     Harness.check(model.progress["q1"] == .answered && model.texts["q1"] == "Всё-таки отвечу"
         && model.activeIndex == 1,
         "recording a cancelled question answers it and moves on")
+}
+
+@MainActor
+func testTypingStartsWithoutAClickAndEnterAcceptsAndAdvances() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+    let speech = fixture.speech
+
+    Harness.check(model.beginTyping() && model.isEditing,
+                  "a printable key starts typing without a click")
+    Harness.check(model.enterVerb.isEmpty && model.cancelVerb == InterviewText.cancelVerb
+        && model.spaceVerb.isEmpty,
+        "with an empty field only Esc is offered, and Space is not a recording key")
+    model.editDraft("Нет, ключ не нужен   \n")
+    Harness.check(model.progress["q1"] == .draft && model.enterVerb == InterviewText.acceptVerb,
+                  "typed text is a draft and Enter is offered")
+    model.handleReturn()
+    Harness.check(model.progress["q1"] == .answered && model.texts["q1"] == "Нет, ключ не нужен"
+        && !model.isEditing && model.activeIndex == 1,
+        "Enter accepts the typed text trimmed, leaves the editor and selects the next question")
+    let saved = try fixture.store.loadDraft(fixture.input.sessionID)
+    Harness.check(saved.entries["q1"]?.state == .answered
+        && saved.entries["q1"]?.text == "Нет, ключ не нужен",
+        "the trimmed answer is autosaved")
+
+    Harness.check(model.beginTyping(), "typing starts on the selected question")
+    model.handleReturn()
+    Harness.check(model.isEditing && model.progress["q2"] == .unanswered && model.activeIndex == 1,
+                  "Enter on an empty field is not an answer")
+    model.leaveEditing()
+
+    speech.phase = .recording(elapsed: 1)
+    Harness.check(!model.beginTyping() && !model.isEditing,
+                  "typing cannot start while the microphone records")
+    speech.phase = .idle
+    model.moveDown()
+    Harness.check(model.isSubmissionSelected && !model.beginTyping(),
+                  "typing does not start on the submit row")
+}
+
+@MainActor
+func testEscapeInEditorGivesBackTheEditedAnswer() throws {
+    let fixture = try AppFixture()
+    defer { fixture.cleanup() }
+    let model = fixture.model
+
+    fixture.transcript("q1", "Первый")
+    model.moveUp()
+    Harness.check(model.beginTyping(), "typing starts on the selected question")
+    model.editDraft("Первый и ещё что-то")
+    Harness.check(model.progress["q1"] == .draft && model.cancelVerb == InterviewText.restoreVerb,
+                  "editing an answer offers to give the old one back")
+    model.escapeInEditor()
+    Harness.check(model.texts["q1"] == "Первый" && model.progress["q1"] == .answered
+        && !model.isEditing && model.activeIndex == 0,
+        "Esc restores the accepted answer and stays on the question")
+    let saved = try fixture.store.loadDraft(fixture.input.sessionID)
+    Harness.check(saved.entries["q1"]?.state == .answered && saved.entries["q1"]?.text == "Первый",
+                  "the restored answer is saved")
+
+    // a cancelled question is restored as cancelled
+    model.moveDown()
+    model.cancelCurrent()
+    model.moveUp()
+    Harness.check(model.progress["q2"] == .skipped, "q2 was cancelled")
+    Harness.check(model.beginTyping(), "typing starts on the selected question")
+    model.editDraft("передумал")
+    model.escapeInEditor()
+    Harness.check(model.progress["q2"] == .skipped && model.texts["q2"] == "" && !model.isEditing,
+                  "Esc restores a cancelled question as cancelled")
+
+    // typing over an answer and pressing Enter replaces it
+    model.moveUp()
+    Harness.check(model.beginTyping(), "typing starts on the selected question")
+    model.editDraft("Исправлено")
+    model.handleReturn()
+    Harness.check(model.texts["q1"] == "Исправлено" && model.progress["q1"] == .answered
+        && model.activeIndex == 1,
+        "Enter replaces an edited answer and moves on")
 }
 
 @MainActor
@@ -499,9 +584,8 @@ func testEditingAcceptedAnswerRequiresReacceptance() throws {
                   "the corrected answer returns to the acceptance stage")
 
     model.handleReturn()
-    Harness.check(model.allAccepted && model.stage == .answer,
-                  "the corrected answer must be accepted again")
-    model.moveDown()
+    Harness.check(model.allAccepted && model.isSubmissionSelected,
+                  "the corrected answer must be accepted again, and Enter moves on")
     model.handleSpace()
     let result = try fixture.store.loadResult(fixture.input.sessionID)
     Harness.check(result?.items.first?.answerText == "Corrected answer",
@@ -571,14 +655,12 @@ func testEditingNavigationAndLateTranscript() throws {
     model.handleSpace()
     Harness.check(fixture.speech.startedQuestionIDs.isEmpty, "editing Space does not start capture")
     Harness.check(model.progress["q1"] == .draft, "typed text remains draft")
-    fixture.keyboard.onEscape?()
+    model.leaveEditing()
     Harness.check(!model.isEditing && model.stage == .answer, "leaving editor restores answer stage")
 
     model.handleReturn()
-    Harness.check(model.progress["q1"] == .answered && model.activeIndex == 0,
-                  "Enter accepts the draft without moving the selection")
-    model.moveDown()
-    Harness.check(model.activeIndex == 1, "Down moves to the next question")
+    Harness.check(model.progress["q1"] == .answered && model.activeIndex == 1,
+                  "Enter accepts the draft and selects the next question")
     fixture.transcript("q1", "late replacement")
     Harness.check(model.texts["q1"] == "typed answer with spaces",
                   "late transcript cannot replace accepted text")
@@ -623,7 +705,7 @@ func testSaveFailureSurvivesPriorSpeechFailure() throws {
     fixture.speech.phase = .failed(reason: SpeechFailure.permissionDenied.message)
     model.enterEditing()
     model.editDraft("typed answer")
-    fixture.keyboard.onEscape?()
+    model.leaveEditing()
 
     let sessionURL = fixture.store.sessionDirectory(fixture.input.sessionID)
     let backupURL = fixture.temp.appendingPathComponent("session-backup")
@@ -632,7 +714,7 @@ func testSaveFailureSurvivesPriorSpeechFailure() throws {
 
     model.enterEditing()
     model.editDraft("updated typed answer")
-    fixture.keyboard.onEscape?()
+    model.leaveEditing()
     Harness.check(!model.failureHint.isEmpty && model.statusText == model.failureHint,
                   "a draft-save failure remains visible after a prior microphone failure")
     model.handleReturn()
@@ -750,18 +832,16 @@ func testFailedSpeechHintDoesNotLeakAcrossEditsOrQuestions() throws {
 
     model.enterEditing()
     model.editDraft("Typed replacement")
-    fixture.keyboard.onEscape?()
+    model.leaveEditing()
     Harness.check(model.failureHint.isEmpty && model.statusText.isEmpty
         && model.stage == .answer,
         "typing a replacement clears the old speech failure")
     model.handleReturn()
-    Harness.check(model.activeIndex == 0 && model.progress["q1"] == .answered,
-                  "the typed replacement can be accepted")
-    model.moveDown()
-    Harness.check(model.activeIndex == 1, "Down selects the next question after acceptance")
+    Harness.check(model.activeIndex == 1 && model.progress["q1"] == .answered,
+                  "the typed replacement can be accepted and Enter selects the next question")
 
     model.enterEditing()
-    fixture.keyboard.onEscape?()
+    model.leaveEditing()
     Harness.check(model.stage == .ready && model.statusText.isEmpty
         && model.spaceVerb == InterviewText.startingVerb,
         "a prior question's failure does not appear on the next question")
@@ -1006,10 +1086,12 @@ func testCaptureFailureRoutes() {
 
 func testKeyboardEventPolicy() {
     func action(_ key: Int, down: Bool = true, repeatKey: Bool = false,
-                editor: Bool = false, modifiers: Bool = false) -> InterviewKeyboardAction {
+                editor: Bool = false, modifiers: Bool = false, control: Bool = false,
+                printable: Bool = false) -> InterviewKeyboardAction {
         interviewKeyboardAction(
             keyCode: key, isKeyDown: down, isAutoRepeat: repeatKey,
-            isTextEditor: editor, hasModifiers: modifiers)
+            isTextEditor: editor, hasModifiers: modifiers || control,
+            hasControlOnly: control, isPrintable: printable)
     }
 
     Harness.check(action(49) == .space, "one unmodified Space key-down triggers the flow")
@@ -1021,8 +1103,11 @@ func testKeyboardEventPolicy() {
                   "Space in the answer editor remains ordinary text input")
     Harness.check(action(49, modifiers: true) == .forward,
                   "modified Space is left to macOS")
-    Harness.check(action(53, editor: true) == .finishEditing,
-                  "Escape exits deliberate text editing")
+    Harness.check(action(53, editor: true) == .escapeInEditor,
+                  "Escape in the answer editor gives back an edited answer or cancels the question")
+    Harness.check(action(53, down: false, editor: true) == .consume
+        && action(53, repeatKey: true, editor: true) == .consume,
+        "Escape key-up and repeat in the editor do nothing")
     Harness.check(action(126) == .moveUp && action(125) == .moveDown,
                   "Up and Down select interview rows")
     Harness.check(action(126, repeatKey: true) == .moveUp,
@@ -1035,8 +1120,20 @@ func testKeyboardEventPolicy() {
     Harness.check(action(36, down: false) == .consume
         && action(36, repeatKey: true) == .consume,
         "Enter repeats and key-up cannot submit twice")
-    Harness.check(action(36, editor: true) == .forward,
-                  "Enter in the answer editor inserts a newline")
+    Harness.check(action(36, editor: true) == .acceptOrSubmit
+        && action(76, editor: true) == .acceptOrSubmit,
+        "Enter in the answer editor accepts the typed answer")
+    Harness.check(action(36, down: false, editor: true) == .consume
+        && action(36, repeatKey: true, editor: true) == .consume,
+        "Enter key-up and repeat in the editor cannot accept twice")
+    Harness.check(action(36, editor: true, control: true) == .insertNewline
+        && action(76, editor: true, control: true) == .insertNewline,
+        "Control+Return in the editor inserts a line break")
+    Harness.check(action(36, down: false, editor: true, control: true) == .consume
+        && action(36, repeatKey: true, editor: true, control: true) == .consume,
+        "a held Control+Return does not flood line breaks")
+    Harness.check(action(36, editor: true, modifiers: true) == .forward,
+                  "Shift or Command with Return is left to the editor")
     Harness.check(action(53) == .cancelQuestion,
                   "Escape outside the editor cancels the question")
     Harness.check(action(53, down: false) == .consume && action(53, repeatKey: true) == .consume,
@@ -1045,6 +1142,23 @@ func testKeyboardEventPolicy() {
                   "modified Escape is left to macOS")
     Harness.check(action(12) == .forward,
                   "unassigned keyboard input cannot submit or cancel")
+    Harness.check(action(12, printable: true) == .startTyping
+        && action(12, modifiers: true, printable: true) == .startTyping,
+        "a printable key, with Shift for capitals, starts typing without a click")
+    Harness.check(action(12, down: false, printable: true) == .forward
+        && action(12, editor: true, printable: true) == .forward,
+        "key-up and keys inside the editor are ordinary input")
+    Harness.check(interviewIsPrintable(charactersIgnoringModifiers: "ы", modifiers: [])
+        && interviewIsPrintable(charactersIgnoringModifiers: "Я", modifiers: [.shift])
+        && interviewIsPrintable(charactersIgnoringModifiers: "7", modifiers: [])
+        && !interviewIsPrintable(charactersIgnoringModifiers: "ы", modifiers: [.command])
+        && !interviewIsPrintable(charactersIgnoringModifiers: "ы", modifiers: [.control])
+        && !interviewIsPrintable(charactersIgnoringModifiers: "ы", modifiers: [.option])
+        && !interviewIsPrintable(charactersIgnoringModifiers: "\u{F700}", modifiers: [])
+        && !interviewIsPrintable(charactersIgnoringModifiers: "\r", modifiers: [])
+        && !interviewIsPrintable(charactersIgnoringModifiers: " ", modifiers: [])
+        && !interviewIsPrintable(charactersIgnoringModifiers: nil, modifiers: []),
+        "only character keys count as typing, not function, control or Command keys")
     Harness.check(!interviewHasChordModifiers([.capsLock])
         && !interviewHasChordModifiers([.function, .help])
         && interviewHasChordModifiers([.command]),
@@ -1062,6 +1176,8 @@ func runTests() {
         testEscapeDuringRecordingCancelsCapture,
         testRecordingAgainReplacesAnAnswerAndEscStopsOnlyTheRecording,
         testCancelledQuestionCanBeRecordedAgain,
+        testTypingStartsWithoutAClickAndEnterAcceptsAndAdvances,
+        testEscapeInEditorGivesBackTheEditedAnswer,
         testChoiceClickAnswersAndAdvances,
         testChoiceStopsCaptureAndFreeAnswerClearsIt,
         testChoiceSurvivesCloseAndResume,

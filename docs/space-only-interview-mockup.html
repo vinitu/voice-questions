@@ -130,7 +130,7 @@ td:first-child{white-space:nowrap;color:var(--text)}
     <div class="chips" id="chips"></div>
     <div class="legend" id="legend"></div>
     <label class="opt"><input type="checkbox" id="failflag"> следующая запись не распознаётся (показать ошибку)</label>
-    <p class="keys"><span class="key">↑</span> <span class="key">↓</span> выбрать вопрос или строку отправки · <span class="key">Пробел</span> начать и остановить запись · <span class="key">Enter</span> принять набранный текст (голосовой ответ принимается сам) · на строке отправки <span class="key">Пробел</span> отправить всё · <span class="key">Esc</span> отменить вопрос и перейти к следующему (в поле ответа: закончить правку; клик по полю — править). <b>Клик по кнопке варианта</b> принимает его как ответ и переходит дальше. Чтобы клавиши работали, не кликайте в поле ответа.</p>
+    <p class="keys"><span class="key">↑</span> <span class="key">↓</span> выбрать вопрос или строку отправки · <span class="key">Пробел</span> начать и остановить запись · <span class="key">любая буква</span> начать печатать без клика · <span class="key">Enter</span> принять набранное (голосовой ответ принимается сам), <span class="key">Ctrl+Enter</span> новая строка · на строке отправки <span class="key">Пробел</span> отправить всё · <span class="key">Esc</span> отменить вопрос и перейти к следующему (в поле ответа: вернуть прежний ответ или отменить вопрос). <b>Клик по кнопке варианта</b> принимает его как ответ и переходит дальше.</p>
   </section>
 
   <section class="notes">
@@ -153,7 +153,7 @@ td:first-child{white-space:nowrap;color:var(--text)}
         <tr><td>Запись заново на отвеченном вопросе</td><td>—</td><td>Остановить запись</td><td>— · <b>Esc:</b> Отменить запись (ответ остаётся)</td></tr>
         <tr><td>Любая, пока ответ не принят</td><td>—</td><td>—</td><td>— · <b>Esc:</b> Отменить вопрос (строка «Отменён», переход к следующему; на последнем вопросе выбирается строка отправки)</td></tr>
         <tr><td>Вопрос с вариантами</td><td>—</td><td colspan="2">Клик по кнопке варианта: ответ принят, переход к следующему вопросу</td></tr>
-        <tr><td>Правка текста</td><td colspan="3">Esc — Закончить правку (в поле ответа Esc не отменяет вопрос)</td></tr>
+        <tr><td>Набор текста (печатай сразу)</td><td>—</td><td>— (в поле пробел печатает пробел)</td><td>Принять и продолжить · <b>Esc:</b> Вернуть ответ (если правили принятый) или Отменить вопрос · <b>Ctrl+Enter:</b> новая строка</td></tr>
         <tr><td>Строка отправки</td><td>Все ответы готовы / Без ответа: N (список названий)</td><td>Отправить ответы агенту: всегда, неотвеченные уходят как неотвеченные</td><td>—</td></tr>
         <tr><td>Отправка</td><td>Отправляем…</td><td>—</td><td>—</td></tr>
         <tr><td>Готово</td><td colspan="3">«Результат отправлен», если неотвеченных нет, иначе «Отправлено частично» с числом неотвеченных. «Ответы отправлены. Окно закрыто.»</td></tr>
@@ -166,7 +166,7 @@ td:first-child{white-space:nowrap;color:var(--text)}
 <script>
 const T={space:'Пробел',enter:'Enter',esc:'Esc',start:'Начать запись',stop:'Остановить запись',
  accept:'Принять и продолжить',acceptLast:'Принять ответ',submit:'Отправить ответы агенту',
- retry:'Записать заново',finish:'Закончить правку',rec:'Запись',transcribing:'Распознаём…',
+ retry:'Записать заново',restore:'Вернуть ответ',rec:'Запись',transcribing:'Распознаём…',
  starting:'Запускаем микрофон…',accepted:'Ответ принят',skipped:'Вопрос отменён',cancel:'Отменить вопрос',cancelRec:'Отменить запись',
  incomplete:'Без ответа: ',unansweredNote:'Эти вопросы уйдут агенту как неотвеченные:',confirm:'Все ответы готовы',sending:'Отправляем…',
  unrecognized:'Речь не распознана. Попробуйте ещё раз.'};
@@ -188,7 +188,7 @@ let S,timers=[];
 const win=document.getElementById('win'),content=document.getElementById('content');
 
 function fresh(){return {choice:Q.map(()=>null),active:0,sub:false,progress:Q.map(()=>'unanswered'),texts:Q.map(()=>''),
-  speech:'idle',editing:false,committing:false,finished:false,failure:''}}
+  speech:'idle',editing:false,snap:null,committing:false,finished:false,failure:''}}
 function clearT(){timers.forEach(clearTimeout);timers=[]}
 function later(ms,fn){timers.push(setTimeout(fn,ms))}
 const decided=i=>S.progress[i]==='answered'||S.progress[i]==='skipped';
@@ -198,7 +198,7 @@ const busy=()=>['starting','recording','transcribing'].includes(S.speech);
 const draftOf=i=>S.texts[i].trim();
 
 function deriveBase(){
-  if(S.editing) return {st:'',red:false,space:'',enter:'',esc:true};
+  if(S.editing){const has=draftOf(S.active)!=='';return {st:'',red:false,space:'',enter:has?(S.active===Q.length-1?T.acceptLast:T.accept):''}}
   if(S.committing) return {st:T.sending,red:false,space:'',enter:''};
   if(S.sub) return {st:S.failure||'',red:!!S.failure,space:T.submit,enter:''};
   if(S.speech==='starting') return {st:T.starting,red:false,space:T.stop,enter:''};
@@ -219,7 +219,7 @@ function derive(){
   /* Esc cancels a question that has no decision yet, also while it records; on a decided
      question it only stops a re-recording and keeps the answer */
   const dec=decided(S.active);
-  h.escv=(!S.editing&&!S.committing&&!S.sub)?(dec?(busy()?T.cancelRec:''):T.cancel):'';
+  h.escv=S.editing?(S.snap?T.restore:T.cancel):(!S.committing&&!S.sub)?(dec?(busy()?T.cancelRec:''):T.cancel):'';
   return h;
 }
 
@@ -266,11 +266,10 @@ function render(){
     detail+='<p class="q">'+esc(q.prompt)+'</p>';
     if(q.context) detail+='<p class="ctx">'+esc(q.context)+'</p>';
     if(q.choices.length) detail+='<div class="field"><span class="cap">Варианты</span><div class="choices">'+q.choices.map((c,ci)=>'<button type="button" class="choice'+(S.choice[S.active]===ci?' sel':'')+'" data-c="'+ci+'"'+(S.committing?' disabled':'')+'>'+esc(c)+'</button>').join('')+'</div></div>';
-    detail+='<div class="field"><span class="cap">Ваш ответ</span><div class="ta"><textarea id="ans" rows="3"'+(busy()?' disabled':'')+(S.editing?'':' readonly')+'>'+esc(S.texts[S.active])+'</textarea>'+(S.texts[S.active]?'':'<span class="ph">Распознанный или набранный ответ появится здесь</span>')+'</div></div>';
+    detail+='<div class="field"><span class="cap">Ваш ответ</span><div class="ta"><textarea id="ans" rows="3"'+(busy()?' disabled':'')+(S.editing?'':' readonly')+'>'+esc(S.texts[S.active])+'</textarea>'+(S.texts[S.active]?'':'<span class="ph">Нажмите пробел и говорите или просто печатайте</span>')+'</div></div>';
   }
   let hint='<div class="hint">';
-  if(h.esc){hint+='<span class="key">'+T.esc+'</span><span class="verb">'+T.finish+'</span>'}
-  else{
+  {
     if(h.st) hint+='<span class="st'+(h.red||S.speech==='recording'?' red':'')+'">'+esc(h.st)+'</span>';
     if(h.space) hint+='<span class="key">'+T.space+'</span><span class="verb">'+esc(h.space)+'</span>';
     if(h.enter) hint+='<span class="key">'+T.enter+'</span><span class="verb">'+esc(h.enter)+'</span>';
@@ -288,11 +287,17 @@ function render(){
 
   const ans=document.getElementById('ans');
   if(ans){
-    ans.addEventListener('click',()=>{if(!S.editing&&!busy()&&!S.committing){S.editing=true;render();const a=document.getElementById('ans');a.focus();a.setSelectionRange(a.value.length,a.value.length)}});
+    ans.addEventListener('click',()=>{if(!S.editing&&!busy()&&!S.committing) startTyping('')});
+    ans.addEventListener('keydown',e=>{
+      if(e.key==='Enter'&&e.ctrlKey){e.preventDefault();const a=e.target,s=a.selectionStart;a.value=a.value.slice(0,s)+'\n'+a.value.slice(a.selectionEnd);a.setSelectionRange(s+1,s+1);a.dispatchEvent(new Event('input'));return}
+      if(e.key==='Enter'&&!e.metaKey&&!e.altKey&&!e.shiftKey){e.preventDefault();acceptTyped();return}
+      if(e.key==='Escape'){e.preventDefault();escapeInEditor();return}
+    });
     ans.addEventListener('input',()=>{S.texts[S.active]=ans.value;S.choice[S.active]=null;
-      if(S.progress[S.active]==='unanswered'&&ans.value.trim()) S.progress[S.active]='draft';
+      S.progress[S.active]=ans.value.trim()?'draft':'unanswered';
       const ph=ans.parentElement.querySelector('.ph');if(ph) ph.style.display=ans.value?'none':''});
-    if(S.editing) setTimeout(()=>{ans.focus()},0);
+    if(S.editing) setTimeout(()=>{ans.focus();ans.setSelectionRange(ans.value.length,ans.value.length);
+      const h2=content.querySelector('.hint');if(h2) h2.dataset.typing='1'},0);
   }
   document.querySelectorAll('.row').forEach(r=>r.addEventListener('click',()=>{
     if(S.editing||S.committing||busy()) return;
@@ -348,8 +353,31 @@ function choose(ci){
   render();win.focus();
 }
 content.addEventListener('click',e=>{const t=e.target&&e.target.closest?e.target.closest('.choice'):null;if(t&&!t.disabled) choose(+t.dataset.c)});
+/* typing needs no click: a printable key starts the answer; Enter accepts, Esc gives back or cancels */
+function startTyping(ch){
+  if(S.finished||S.committing||S.sub||busy()||S.editing) return false;
+  const i=S.active;
+  S.snap=decided(i)?{text:S.texts[i],choice:S.choice[i],progress:S.progress[i]}:null;
+  S.editing=true;
+  if(ch){S.texts[i]=S.texts[i]+ch;S.choice[i]=null;S.progress[i]='draft'}
+  render();return true;
+}
+function acceptTyped(){
+  const i=S.active,t=S.texts[i].trim();
+  if(!S.editing||!t) return;
+  S.texts[i]=t;S.choice[i]=null;S.progress[i]='answered';S.editing=false;S.snap=null;S.failure='';
+  if(i<Q.length-1) S.active=i+1; else S.sub=true;
+  render();win.focus();
+}
+function escapeInEditor(){
+  if(!S.editing) return;
+  const i=S.active;
+  if(S.snap){S.texts[i]=S.snap.text;S.choice[i]=S.snap.choice;S.progress[i]=S.snap.progress;S.snap=null;S.editing=false;render();win.focus();return}
+  S.editing=false;S.texts[i]='';S.choice[i]=null;
+  cancelQ();
+}
 function cancelQ(){
-  if(S.finished||S.editing||S.committing||S.sub) return;
+  if(S.finished||S.committing||S.sub) return;
   const i=S.active;
   if(decided(i)){if(busy()){clearT();S.speech='idle';render()}return}
   clearT();S.speech='idle';S.texts[i]='';S.choice[i]=null;S.progress[i]='skipped';S.failure='';
@@ -363,9 +391,10 @@ function move(d){
 }
 document.addEventListener('keydown',e=>{
   const inField=e.target&&e.target.tagName==='TEXTAREA';
+  if(inField) return; /* the answer field handles its own keys */
   if(e.metaKey||e.ctrlKey||e.altKey) return;
-  if(e.key==='Escape'){e.preventDefault();if(S.editing){S.editing=false;render();win.focus()}else cancelQ();return}
-  if(inField) return;
+  if(e.key==='Escape'){e.preventDefault();if(S.editing) escapeInEditor(); else cancelQ();return}
+  if(e.key.length===1&&e.key!==' '&&!S.sub&&!S.committing&&!S.finished&&!busy()){e.preventDefault();startTyping(e.key);return}
   if(e.code==='Space'){e.preventDefault();if(!e.repeat) space();return}
   if(e.key==='ArrowUp'){e.preventDefault();move(-1);return}
   if(e.key==='ArrowDown'){e.preventDefault();move(1);return}
