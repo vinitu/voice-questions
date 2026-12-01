@@ -1086,12 +1086,12 @@ func testCaptureFailureRoutes() {
 
 func testKeyboardEventPolicy() {
     func action(_ key: Int, down: Bool = true, repeatKey: Bool = false,
-                editor: Bool = false, modifiers: Bool = false, control: Bool = false,
+                editor: Bool = false, modifiers: Bool = false, shift: Bool = false,
                 printable: Bool = false) -> InterviewKeyboardAction {
         interviewKeyboardAction(
             keyCode: key, isKeyDown: down, isAutoRepeat: repeatKey,
-            isTextEditor: editor, hasModifiers: modifiers || control,
-            hasControlOnly: control, isPrintable: printable)
+            isTextEditor: editor, hasModifiers: modifiers || shift,
+            hasShiftOnly: shift, isPrintable: printable)
     }
 
     Harness.check(action(49) == .space, "one unmodified Space key-down triggers the flow")
@@ -1126,14 +1126,14 @@ func testKeyboardEventPolicy() {
     Harness.check(action(36, down: false, editor: true) == .consume
         && action(36, repeatKey: true, editor: true) == .consume,
         "Enter key-up and repeat in the editor cannot accept twice")
-    Harness.check(action(36, editor: true, control: true) == .insertNewline
-        && action(76, editor: true, control: true) == .insertNewline,
-        "Control+Return in the editor inserts a line break")
-    Harness.check(action(36, down: false, editor: true, control: true) == .consume
-        && action(36, repeatKey: true, editor: true, control: true) == .consume,
-        "a held Control+Return does not flood line breaks")
+    Harness.check(action(36, editor: true, shift: true) == .insertNewline
+        && action(76, editor: true, shift: true) == .insertNewline,
+        "Shift+Return in the editor inserts a line break")
+    Harness.check(action(36, down: false, editor: true, shift: true) == .consume
+        && action(36, repeatKey: true, editor: true, shift: true) == .consume,
+        "a held Shift+Return does not flood line breaks")
     Harness.check(action(36, editor: true, modifiers: true) == .forward,
-                  "Shift or Command with Return is left to the editor")
+                  "Control, Option or Command with Return is left to macOS and the editor")
     Harness.check(action(53) == .cancelQuestion,
                   "Escape outside the editor cancels the question")
     Harness.check(action(53, down: false) == .consume && action(53, repeatKey: true) == .consume,

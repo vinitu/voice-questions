@@ -130,7 +130,7 @@ td:first-child{white-space:nowrap;color:var(--text)}
     <div class="chips" id="chips"></div>
     <div class="legend" id="legend"></div>
     <label class="opt"><input type="checkbox" id="failflag"> следующая запись не распознаётся (показать ошибку)</label>
-    <p class="keys"><span class="key">↑</span> <span class="key">↓</span> выбрать вопрос или строку отправки · <span class="key">Пробел</span> начать и остановить запись · <span class="key">любая буква</span> начать печатать без клика · <span class="key">Enter</span> принять набранное (голосовой ответ принимается сам), <span class="key">Ctrl+Enter</span> новая строка · на строке отправки <span class="key">Пробел</span> отправить всё · <span class="key">Esc</span> отменить вопрос и перейти к следующему (в поле ответа: вернуть прежний ответ или отменить вопрос). <b>Клик по кнопке варианта</b> принимает его как ответ и переходит дальше.</p>
+    <p class="keys"><span class="key">↑</span> <span class="key">↓</span> выбрать вопрос или строку отправки · <span class="key">Пробел</span> начать и остановить запись · <span class="key">любая буква</span> начать печатать без клика · <span class="key">Enter</span> принять набранное (голосовой ответ принимается сам), <span class="key">Shift+Enter</span> новая строка · на строке отправки <span class="key">Пробел</span> отправить всё · <span class="key">Esc</span> отменить вопрос и перейти к следующему (в поле ответа: вернуть прежний ответ или отменить вопрос). <b>Клик по кнопке варианта</b> принимает его как ответ и переходит дальше.</p>
   </section>
 
   <section class="notes">
@@ -153,7 +153,7 @@ td:first-child{white-space:nowrap;color:var(--text)}
         <tr><td>Запись заново на отвеченном вопросе</td><td>—</td><td>Остановить запись</td><td>— · <b>Esc:</b> Отменить запись (ответ остаётся)</td></tr>
         <tr><td>Любая, пока ответ не принят</td><td>—</td><td>—</td><td>— · <b>Esc:</b> Отменить вопрос (строка «Отменён», переход к следующему; на последнем вопросе выбирается строка отправки)</td></tr>
         <tr><td>Вопрос с вариантами</td><td>—</td><td colspan="2">Клик по кнопке варианта: ответ принят, переход к следующему вопросу</td></tr>
-        <tr><td>Набор текста (печатай сразу)</td><td>—</td><td>— (в поле пробел печатает пробел)</td><td>Принять и продолжить · <b>Esc:</b> Вернуть ответ (если правили принятый) или Отменить вопрос · <b>Ctrl+Enter:</b> новая строка</td></tr>
+        <tr><td>Набор текста (печатай сразу)</td><td>—</td><td>— (в поле пробел печатает пробел)</td><td>Принять и продолжить · <b>Esc:</b> Вернуть ответ (если правили принятый) или Отменить вопрос · <b>Shift+Enter:</b> новая строка</td></tr>
         <tr><td>Строка отправки</td><td>Все ответы готовы / Без ответа: N (список названий)</td><td>Отправить ответы агенту: всегда, неотвеченные уходят как неотвеченные</td><td>—</td></tr>
         <tr><td>Отправка</td><td>Отправляем…</td><td>—</td><td>—</td></tr>
         <tr><td>Готово</td><td colspan="3">«Результат отправлен», если неотвеченных нет, иначе «Отправлено частично» с числом неотвеченных. «Ответы отправлены. Окно закрыто.»</td></tr>
@@ -289,8 +289,8 @@ function render(){
   if(ans){
     ans.addEventListener('click',()=>{if(!S.editing&&!busy()&&!S.committing) startTyping('')});
     ans.addEventListener('keydown',e=>{
-      if(e.key==='Enter'&&e.ctrlKey){e.preventDefault();const a=e.target,s=a.selectionStart;a.value=a.value.slice(0,s)+'\n'+a.value.slice(a.selectionEnd);a.setSelectionRange(s+1,s+1);a.dispatchEvent(new Event('input'));return}
-      if(e.key==='Enter'&&!e.metaKey&&!e.altKey&&!e.shiftKey){e.preventDefault();acceptTyped();return}
+      if(e.key==='Enter'&&e.shiftKey){e.preventDefault();const a=e.target,s=a.selectionStart;a.value=a.value.slice(0,s)+'\n'+a.value.slice(a.selectionEnd);a.setSelectionRange(s+1,s+1);a.dispatchEvent(new Event('input'));return}
+      if(e.key==='Enter'&&!e.metaKey&&!e.altKey&&!e.ctrlKey&&!e.shiftKey){e.preventDefault();acceptTyped();return}
       if(e.key==='Escape'){e.preventDefault();escapeInEditor();return}
     });
     ans.addEventListener('input',()=>{S.texts[S.active]=ans.value;S.choice[S.active]=null;

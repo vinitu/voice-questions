@@ -11,7 +11,7 @@ package enum InterviewKeyboardAction: Equatable {
     /// Escape inside the answer editor: restores an edited answer, or cancels the question.
     case escapeInEditor
     case cancelQuestion
-    /// Control+Return in the editor inserts a line break.
+    /// Shift+Return in the editor inserts a line break.
     case insertNewline
     /// A printable key with no editor focused: start typing the answer.
     case startTyping
@@ -21,7 +21,7 @@ package enum InterviewKeyboardAction: Equatable {
 /// focus can be tested without synthesizing AppKit events or opening a window.
 ///
 /// `hasModifiers` is true for any of Command, Control, Option and Shift.
-/// `hasControlOnly` is true when Control is held without Command or Option.
+/// `hasShiftOnly` is true when Shift is held without Command, Control or Option.
 /// `isPrintable` is true for a character key that types text (shift allowed).
 package func interviewKeyboardAction(
     keyCode: Int,
@@ -29,7 +29,7 @@ package func interviewKeyboardAction(
     isAutoRepeat: Bool,
     isTextEditor: Bool,
     hasModifiers: Bool,
-    hasControlOnly: Bool = false,
+    hasShiftOnly: Bool = false,
     isPrintable: Bool = false
 ) -> InterviewKeyboardAction {
     if keyCode == 49 { // Space
@@ -43,7 +43,7 @@ package func interviewKeyboardAction(
         return isTextEditor ? .escapeInEditor : .cancelQuestion
     }
     if keyCode == 36 || keyCode == 76, isTextEditor { // Return / keypad Enter in the editor
-        if hasControlOnly {
+        if hasShiftOnly {
             return isKeyDown && !isAutoRepeat ? .insertNewline : .consume
         }
         if hasModifiers { return .forward }
@@ -85,7 +85,8 @@ package func interviewIsPrintable(
 /// submit row; Space toggles capture, or sends the batch from the submit row; Enter
 /// accepts typed text (and, in the editor, the answer being typed); Escape cancels
 /// the question. A printable key starts typing the answer without a click; in the
-/// editor Space types a space and Control+Return inserts a line break.
+/// editor Space types a space and Shift+Return inserts a line break. Control+Return is
+/// left to macOS, which opens a contextual menu for it.
 @MainActor
 package protocol KeyboardRouting: AnyObject {
     var onSpace: (() -> Void)? { get set }
@@ -135,15 +136,15 @@ package final class KeyboardRouter: KeyboardRouting {
         let inText = window.firstResponder is NSTextView
         let flags = event.modifierFlags
         let hasChordModifiers = interviewHasChordModifiers(flags)
-        let controlOnly = flags.contains(.control)
-            && !flags.contains(.command) && !flags.contains(.option)
+        let shiftOnly = flags.contains(.shift)
+            && !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option)
         let action = interviewKeyboardAction(
             keyCode: Int(event.keyCode),
             isKeyDown: event.type == .keyDown,
             isAutoRepeat: event.isARepeat,
             isTextEditor: inText,
             hasModifiers: hasChordModifiers,
-            hasControlOnly: controlOnly,
+            hasShiftOnly: shiftOnly,
             isPrintable: interviewIsPrintable(
                 charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                 modifiers: flags))
