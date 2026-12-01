@@ -72,14 +72,18 @@ public struct QuestionChoice: Codable, Equatable, Sendable {
 /// interprets; the app only carries it through.
 public struct Question: Codable, Equatable, Sendable {
     public var id: String
+    /// Optional short name for the question list; the list falls back to the prompt.
+    public var title: String?
     public var prompt: String
     public var context: String?
     public var choices: [QuestionChoice]?
     public var sourceRef: String?
 
     public init(id: String, prompt: String, context: String? = nil,
-                choices: [QuestionChoice]? = nil, sourceRef: String? = nil) {
+                choices: [QuestionChoice]? = nil, sourceRef: String? = nil,
+                title: String? = nil) {
         self.id = id
+        self.title = title
         self.prompt = prompt
         self.context = context
         self.choices = choices
@@ -88,6 +92,7 @@ public struct Question: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case id
+        case title
         case prompt
         case context
         case choices
@@ -109,6 +114,7 @@ public struct Question: Codable, Equatable, Sendable {
                     debugDescription: "A question requires the keys id and prompt."))
         }
         self.id = id
+        self.title = try container.decodeIfPresent(String.self, forKey: .title)
         self.prompt = prompt
         self.context = try container.decodeIfPresent(String.self, forKey: .context)
         self.choices = try container.decodeIfPresent([QuestionChoice].self, forKey: .choices)
@@ -118,6 +124,7 @@ public struct Question: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
+        try container.encodeIfPresent(title, forKey: .title)
         try container.encode(prompt, forKey: .prompt)
         try container.encodeIfPresent(context, forKey: .context)
         try container.encodeIfPresent(choices, forKey: .choices)
@@ -193,24 +200,29 @@ public struct ResultItem: Codable, Equatable, Sendable {
     public var question: Question
     public var answerState: AnswerState
     public var answerText: String?
+    /// The id of the offered choice the user selected, when the answer came from a
+    /// choice button. `answerText` then equals that choice's label.
+    public var choiceID: String?
 
-    public init(question: Question, answerState: AnswerState, answerText: String?) {
+    public init(question: Question, answerState: AnswerState, answerText: String?,
+                choiceID: String? = nil) {
         self.question = question
         self.answerState = answerState
         self.answerText = answerText
+        self.choiceID = choiceID
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case question
         case answerState = "answer_state"
         case answerText = "answer_text"
+        case choiceID = "choice_id"
     }
 
     public init(from decoder: Decoder) throws {
         try rejectUnknownKeys(from: decoder, as: CodingKeys.self)
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        guard container.allKeys.count == CodingKeys.allCases.count,
-              let question = try container.decodeIfPresent(Question.self, forKey: .question),
+        guard let question = try container.decodeIfPresent(Question.self, forKey: .question),
               let answerState = try container.decodeIfPresent(AnswerState.self, forKey: .answerState),
               container.contains(.answerText)
         else {
@@ -222,6 +234,7 @@ public struct ResultItem: Codable, Equatable, Sendable {
         // `answer_text` must be present but may be null; `decode(String?.self)`
         // returns nil for an explicit null while keeping the key required.
         self.answerText = try container.decode(String?.self, forKey: .answerText)
+        self.choiceID = try container.decodeIfPresent(String.self, forKey: .choiceID)
         self.question = question
         self.answerState = answerState
     }
@@ -231,11 +244,13 @@ public struct ResultItem: Codable, Equatable, Sendable {
         try container.encode(question, forKey: .question)
         try container.encode(answerState, forKey: .answerState)
         try container.encode(answerText, forKey: .answerText)
+        try container.encodeIfPresent(choiceID, forKey: .choiceID)
     }
 }
 
 /// The final result status. `submitted` means every question was answered or
-/// explicitly skipped; `partial` means at least one question stayed unanswered.
+/// cancelled (`skipped`); `partial` means at least one question stayed unanswered
+/// and was sent as such.
 public enum ResultStatus: String, Codable, Equatable, Sendable {
     case submitted
     case partial

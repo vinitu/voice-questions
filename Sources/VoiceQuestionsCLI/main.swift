@@ -234,7 +234,8 @@ func exitWithFailure(_ failure: Failure) -> Never {
 // MARK: - launching the app
 
 /// Locates the signed app bundle for launching. `$VOICE_QUESTIONS_APP_BUNDLE`
-/// wins, then a bundle next to the repository (`dist/`), then /Applications.
+/// wins, then a bundle next to the repository (`dist/`), then per-user and
+/// system application installations.
 func locateAppBundle() -> URL? {
     if let override = ProcessInfo.processInfo.environment["VOICE_QUESTIONS_APP_BUNDLE"],
        !override.isEmpty {
@@ -244,6 +245,8 @@ func locateAppBundle() -> URL? {
     let candidates = [
         URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("dist/Voice Questions.app"),
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/Voice Questions.app"),
         URL(fileURLWithPath: "/Applications/Voice Questions.app"),
     ]
     return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
@@ -252,7 +255,8 @@ func locateAppBundle() -> URL? {
 func launchApp(for sessionID: UUID) async throws {
     guard let bundle = locateAppBundle() else {
         throw SessionError.appNotInstalled(
-            "no Voice Questions.app in dist/, /Applications or $VOICE_QUESTIONS_APP_BUNDLE")
+            "no Voice Questions.app in dist/, ~/Applications, /Applications "
+                + "or $VOICE_QUESTIONS_APP_BUNDLE")
     }
     let binary = bundle.appendingPathComponent("Contents/MacOS/VoiceQuestions")
     guard FileManager.default.fileExists(atPath: binary.path) else {

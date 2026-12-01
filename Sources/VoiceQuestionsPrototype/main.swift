@@ -243,6 +243,18 @@ struct ResultSummary: Sendable {
 }
 
 
+/// AVAudioConverter calls its input block synchronously. Keep the non-Sendable
+/// buffer and one-shot state in a reference cell instead of capturing them in
+/// the @Sendable block directly.
+private final class ConverterInputBox: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
+    var consumed = false
+
+    init(buffer: AVAudioPCMBuffer) {
+        self.buffer = buffer
+    }
+}
+
 /// Converts one PCM buffer with `converter` into the analyzer format. One
 /// output buffer per input frame is enough for a measurement harness with
 /// fixed 2048-frame taps and an oversized output capacity.
@@ -254,15 +266,15 @@ private func convertBuffer(
     guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
         return []
     }
-    var consumed = false
+    let box = ConverterInputBox(buffer: input)
     _ = converter.convert(to: output, error: nil) { _, status in
-        if consumed {
+        if box.consumed {
             status.pointee = .noDataNow
             return nil
         }
-        consumed = true
+        box.consumed = true
         status.pointee = .haveData
-        return input
+        return box.buffer
     }
     return [output]
 }

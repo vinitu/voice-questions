@@ -1,5 +1,7 @@
 # Task: One-window interview with Space
 
+> **Current behaviour.** This plan is the original design. Where it differs, [README.md](../README.md) and [requirements.md](requirements.md) win: Up/Down select any row, Space starts and stops recording (a recognised answer is accepted on its own and the next row is selected; Space on an answered question records again; Space on the final row sends the batch), typing starts an answer without a click and Enter accepts it, Esc cancels a question, rows show one icon and a short title with no text status, offered choices are buttons that answer with a click, and a batch with unanswered questions can be sent and is exported as `partial`.
+
 ## Plan
 
 Open the [interactive mockup](space-only-interview-mockup.html) in a browser. Use Space or the demo button below the window to step through a synthetic session. The demo button is outside the app design.
@@ -77,7 +79,7 @@ Use one action per physical press. Route unmodified Space on key-down and ignore
 `make check` now runs:
 
 - 143 shared-core checks for JSON validation, session/result binding, storage permissions, locks, atomic writes, transcript cleanup, device fallback, legacy result export and the synthetic 30-question fixture.
-- 105 app-state and keyboard checks for initial Space hints, Space phases, queued startup stops and capture-failure routes, Caps Lock and real chord modifiers, editor focus and busy-state guards, auto-repeat and key-up, empty and delayed transcripts, successful retry and stale callbacks, observable microphone/status changes, restored skips, draft-save errors after capture failures, complete-batch submission, source/order preservation, close and resume.
+- 111 app-state and keyboard checks for initial Space hints, Space phases, queued startup stops and capture-failure routes, Caps Lock and real chord modifiers, editor focus and busy-state guards, auto-repeat and key-up, empty and delayed transcripts, successful retry and stale callbacks, observable microphone/status changes, restored skips, draft-save errors after capture failures, complete-batch submission, source/order preservation, close and resume.
 - CLI integration checks for LaunchServices attachment, stale-app rejection, cancellation during attachment, launch failure, result export, timeout, cancellation, a competing waiter, reopening a closed draft with a stale app lock, and preserving that draft if reopening fails.
 
 Microphone permission denial, physical device loss, and speech-quality measurements still need dedicated signed-app checks; they are not simulated by the hermetic runners. The signed app was manually run with synthetic two-question voice and typed-answer batches. The left list had no selectable rows, heading, or counter; accepted rows showed `Отвечен`; Space advanced and submitted the complete ordered result with source references only after final confirmation. Clicking the answer editor switched to its editing hint, accepted typed text, and Escape returned to the Space flow.

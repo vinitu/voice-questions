@@ -15,8 +15,8 @@ Target: 2026-12-06 12:00 Europe/Warsaw. Prerequisite: the acceptance battery
 ## The run
 
 1. `voice-questions run --input <pilot.json> --output ~/Desktop/pilot-<date>.json`
-2. Answer with voice where natural. For each answer, stop capture, review or correct the transcript, then press Space to accept it.
-3. Send the batch with the final Space after all answers are accepted. If the user cannot finish, close the window and resume the saved draft later; do not submit a partial batch from the interview window.
+2. Answer with voice where natural. For each answer, stop capture; the recognised answer is accepted on its own, and Space on an answered question records it again. To type an answer just start typing and press Enter to accept it. Press Esc to cancel a question, or click a choice button when the question offers choices.
+3. Send the batch with Space on the final row. Questions without an answer go as unanswered and the result is `partial`. If the user cannot finish, either send the partial batch or close the window and resume the saved draft later.
 
 ## After the run — source and replay checks
 

@@ -864,9 +864,16 @@ enum SpeechMeter {
     }
 }
 
-/// Reference-cell box for the one-shot converter input block.
+/// Reference-cell box for the one-shot converter input block. AVAudioConverter
+/// invokes the block synchronously, so the box safely carries the non-Sendable
+/// input buffer without capturing it directly in the @Sendable closure.
 final class OnceBox: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
     var done = false
+
+    init(buffer: AVAudioPCMBuffer) {
+        self.buffer = buffer
+    }
 }
 
 /// Buffer-by-buffer conversion into the analyzer format, mirroring the
@@ -882,7 +889,7 @@ enum AudioConverters {
         guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
             return []
         }
-        let box = OnceBox()
+        let box = OnceBox(buffer: buffer)
         _ = converter.convert(to: output, error: nil) { _, status in
             if box.done {
                 status.pointee = .noDataNow
@@ -890,7 +897,7 @@ enum AudioConverters {
             }
             box.done = true
             status.pointee = .haveData
-            return buffer
+            return box.buffer
         }
         return output.frameLength > 0 ? [output] : []
     }

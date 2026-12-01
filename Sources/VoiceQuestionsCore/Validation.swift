@@ -7,6 +7,7 @@ public struct InputLimits: Sendable, Equatable {
     public let minQuestions: Int
     public let maxQuestions: Int
     public let maxIDBytes: Int
+    public let maxTitleBytes: Int
     public let maxPromptBytes: Int
     public let maxContextBytes: Int
     public let maxChoicesPerQuestion: Int
@@ -19,6 +20,7 @@ public struct InputLimits: Sendable, Equatable {
         minQuestions: Int = 1,
         maxQuestions: Int = 200,
         maxIDBytes: Int = 2_000,
+        maxTitleBytes: Int = 200,
         maxPromptBytes: Int = 10_000,
         maxContextBytes: Int = 10_000,
         maxChoicesPerQuestion: Int = 30,
@@ -30,6 +32,7 @@ public struct InputLimits: Sendable, Equatable {
         self.minQuestions = minQuestions
         self.maxQuestions = maxQuestions
         self.maxIDBytes = maxIDBytes
+        self.maxTitleBytes = maxTitleBytes
         self.maxPromptBytes = maxPromptBytes
         self.maxContextBytes = maxContextBytes
         self.maxChoicesPerQuestion = maxChoicesPerQuestion
@@ -54,6 +57,7 @@ public enum ValidationError: Error, Equatable, Sendable, CustomStringConvertible
     case duplicateQuestionID(String)
     case emptyQuestionID
     case emptyPrompt
+    case emptyTitle(questionID: String)
     case limitExceeded(field: String, actualBytes: Int, limitBytes: Int)
     case invalidChoice(questionID: String, reason: String)
     case tooManyChoices(questionID: String, actual: Int, limit: Int)
@@ -81,6 +85,8 @@ public enum ValidationError: Error, Equatable, Sendable, CustomStringConvertible
             return "A question has an empty id."
         case .emptyPrompt:
             return "A question has an empty prompt."
+        case .emptyTitle(let questionID):
+            return "Question '\(questionID)' has an empty title; omit the field instead."
         case .limitExceeded(let field, let actualBytes, let limitBytes):
             return "Field \(field) is \(actualBytes) bytes, the limit is \(limitBytes)."
         case .invalidChoice(let questionID, let reason):
@@ -123,6 +129,17 @@ public func validateSessionInput(_ input: SessionInput, limits: InputLimits = .s
             throw ValidationError.duplicateQuestionID(question.id)
         }
         seenIDs.insert(question.id)
+
+        if let title = question.title {
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ValidationError.emptyTitle(questionID: question.id)
+            }
+            let titleBytes = title.utf8.count
+            guard titleBytes <= limits.maxTitleBytes else {
+                throw ValidationError.limitExceeded(
+                    field: "title", actualBytes: titleBytes, limitBytes: limits.maxTitleBytes)
+            }
+        }
 
         let promptBytes = question.prompt.utf8.count
         guard !question.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -244,6 +261,16 @@ public func validateSessionResult(
         } else if item.answerText != nil {
             throw SessionError.resultShapeMismatch(
                 detail: "the \(item.answerState.rawValue) item '\(question.id)' carries text")
+        }
+        if let choiceID = item.choiceID {
+            guard item.answerState == .answered,
+                  let choice = question.choices?.first(where: { $0.id == choiceID }),
+                  item.answerText == choice.label
+            else {
+                throw SessionError.resultShapeMismatch(
+                    detail: "the item '\(question.id)' names choice '\(choiceID)' that does not "
+                        + "match an offered choice and the answer text")
+            }
         }
     }
 

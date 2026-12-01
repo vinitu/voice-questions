@@ -20,6 +20,10 @@
 	<string>26.0</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Voice Questions использует микрофон, чтобы записать ваш ответ.</string>
+	<key>NSAppleScriptEnabled</key>
+	<true/>
+	<key>OSAScriptingDefinition</key>
+	<string>VoiceQuestions.sdef</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Voice Questions преобразует ваш голосовой ответ в текст.</string>
 </dict>
