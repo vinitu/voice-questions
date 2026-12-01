@@ -79,6 +79,11 @@ extension NSApplication {
     var scriptingAllAccepted: Bool {
         scriptValue(false) { $0.allAccepted }
     }
+
+    @objc(vqUnansweredCount)
+    var scriptingUnansweredCount: Int {
+        scriptValue(0) { $0.unansweredQuestions.count }
+    }
 }
 
 @objc(VQMoveUpCommand)
@@ -122,6 +127,27 @@ final class TypeAnswerScriptCommand: NSScriptCommand {
 final class AcceptAnswerScriptCommand: NSScriptCommand {
     override func performDefaultImplementation() -> Any? {
         reportScriptError(executeScriptAction { $0.acceptCurrent() }, command: self)
+        return nil
+    }
+}
+
+@objc(VQCancelQuestionCommand)
+final class CancelQuestionScriptCommand: NSScriptCommand {
+    override func performDefaultImplementation() -> Any? {
+        reportScriptError(executeScriptAction { $0.cancelCurrent() }, command: self)
+        return nil
+    }
+}
+
+@objc(VQChooseOptionCommand)
+final class ChooseOptionScriptCommand: NSScriptCommand {
+    override func performDefaultImplementation() -> Any? {
+        guard let choiceID = directParameter as? String else {
+            scriptErrorNumber = 2
+            scriptErrorString = "choose option requires a choice id parameter."
+            return nil
+        }
+        reportScriptError(executeScriptAction { $0.selectChoice(choiceID) }, command: self)
         return nil
     }
 }

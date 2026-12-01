@@ -9,6 +9,7 @@ package enum InterviewKeyboardAction: Equatable {
     case moveDown
     case acceptOrSubmit
     case finishEditing
+    case cancelQuestion
 }
 
 /// Pure routing policy so navigation, key-down, repeats, modifiers and editor
@@ -28,6 +29,11 @@ package func interviewKeyboardAction(
     if keyCode == 53, isKeyDown, isTextEditor { // Escape ends editing only
         return .finishEditing
     }
+    if keyCode == 53, !isTextEditor { // Escape outside the editor cancels the question
+        if hasModifiers { return .forward }
+        if !isKeyDown || isAutoRepeat { return .consume }
+        return .cancelQuestion
+    }
     if isTextEditor || hasModifiers { return .forward }
     if keyCode == 126 || keyCode == 125 { // Up / Down; repeat is useful in lists
         return isKeyDown ? (keyCode == 126 ? .moveUp : .moveDown) : .forward
@@ -45,8 +51,9 @@ package func interviewHasChordModifiers(_ modifiers: NSEvent.ModifierFlags) -> B
 }
 
 /// Window-level keyboard routing. Up/Down move through questions and the
-/// submit row; Space toggles capture; Enter accepts or submits. Text editors
-/// keep their ordinary Space/arrow/Enter behavior, and Escape leaves editing.
+/// submit row; Space toggles capture, or sends the batch from the submit row; Enter
+/// accepts a draft; Escape cancels the question. Text editors keep their ordinary
+/// Space/arrow/Enter behavior, and Escape there only leaves editing.
 @MainActor
 package protocol KeyboardRouting: AnyObject {
     var onSpace: (() -> Void)? { get set }
@@ -54,6 +61,7 @@ package protocol KeyboardRouting: AnyObject {
     var onDown: (() -> Void)? { get set }
     var onEnter: (() -> Void)? { get set }
     var onEscape: (() -> Void)? { get set }
+    var onCancel: (() -> Void)? { get set }
     func install()
     func remove()
 }
@@ -67,6 +75,7 @@ package final class KeyboardRouter: KeyboardRouting {
     package var onDown: (() -> Void)?
     package var onEnter: (() -> Void)?
     package var onEscape: (() -> Void)?
+    package var onCancel: (() -> Void)?
 
     package func install() {
         guard monitor == nil else { return }
@@ -113,6 +122,9 @@ package final class KeyboardRouter: KeyboardRouting {
             return nil
         case .finishEditing:
             onEscape?()
+            return nil
+        case .cancelQuestion:
+            onCancel?()
             return nil
         }
     }

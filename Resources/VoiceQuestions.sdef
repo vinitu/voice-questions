@@ -24,8 +24,17 @@
                  description="Accept the selected nonempty reviewed draft without changing the selection.">
             <cocoa class="VQAcceptAnswerCommand"/>
         </command>
+        <command name="cancel question" code="VQcqVQcn"
+                 description="Cancel the selected question that has no decision yet (the Esc key): it becomes skipped and the next row is selected.">
+            <cocoa class="VQCancelQuestionCommand"/>
+        </command>
+        <command name="choose option" code="VQchVQop"
+                 description="Take an offered choice of the selected question as its accepted answer and select the next row (a click on the choice button).">
+            <direct-parameter type="text" description="The id of the offered choice."/>
+            <cocoa class="VQChooseOptionCommand"/>
+        </command>
         <command name="submit answers" code="VQsbVQsb"
-                 description="Submit only when every question has an accepted answer or restored skip.">
+                 description="Send the batch from any state, as the Space key does on the submit row. Questions without an answer are sent as unanswered.">
             <cocoa class="VQSubmitAnswersCommand"/>
         </command>
 
@@ -60,8 +69,12 @@
                 <cocoa key="vqRecording"/>
             </property>
             <property name="all accepted" code="VQaa" type="boolean" access="r"
-                      description="True when every question has an accepted answer or restored skip.">
+                      description="True when every question has an accepted answer or a cancellation.">
                 <cocoa key="vqAllAccepted"/>
+            </property>
+            <property name="unanswered count" code="VQuc" type="integer" access="r"
+                      description="The number of questions that would be sent as unanswered.">
+                <cocoa key="vqUnansweredCount"/>
             </property>
         </class>
     </suite>

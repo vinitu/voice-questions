@@ -3,9 +3,11 @@ import AVFoundation
 import Foundation
 import VoiceQuestionsCore
 
-// Arrow/Space/Enter interview state machine:
-//   Up/Down select a question or the submit row; Space starts/stops capture;
-//   Enter accepts a reviewed draft or submits from the selected ready row.
+// Arrow/Space/Enter/Esc interview state machine:
+//   Up/Down select a question or the submit row; Space starts/stops capture on a
+//   question and sends the batch from the submit row; Enter accepts a reviewed
+//   draft; Esc cancels a question that has no decision yet.
+//   A click on an offered choice accepts it and moves on.
 // Capture remains bound to its question while navigation is busy-blocked.
 
 /// Interview phases mirroring the mockup:
@@ -17,7 +19,7 @@ package enum InterviewStage: String, Equatable {
     case recording
     case transcribing
     case answer              // nonempty draft on the current question
-    case confirm             // submit row selected; Enter sends when ready
+    case confirm             // submit row selected; Space sends, unanswered questions included
     case sending
     case emptyAfterAttempt   // silent capture: «Записать заново»
     case editing             // overlays the verb with Esc «Закончить правку»
@@ -59,6 +61,8 @@ package final class SessionViewModel: ObservableObject {
     @Published var texts: [String: String] = [:]
     /// accepted | draft | unanswered progress per question.
     @Published package var progress: [String: QuestionProgress] = [:]
+    /// The offered choice an answered question was taken from, if any.
+    @Published package var choiceIDs: [String: String] = [:]
     @Published package var activeIndex = 0
     @Published package private(set) var isSubmissionSelected = false
 
@@ -124,6 +128,10 @@ package final class SessionViewModel: ObservableObject {
                 default: mapped = .unanswered
                 }
                 progress[question.id] = mapped
+                if mapped == .answered, let stored = entry?.choiceID,
+                   question.choices?.contains(where: { $0.id == stored }) == true {
+                    choiceIDs[question.id] = stored
+                }
             }
 
             let controller = makeSpeech(store, id)
@@ -156,6 +164,7 @@ package final class SessionViewModel: ObservableObject {
             keyboard.onDown = { [weak self] in self?.moveDown() }
             keyboard.onEnter = { [weak self] in self?.handleReturn() }
             keyboard.onEscape = { [weak self] in self?.leaveEditing() }
+            keyboard.onCancel = { [weak self] in self?.cancelCurrent() }
             speechDebugLog.line("prepare: installing keyboard")
             keyboard.install()
 
@@ -181,6 +190,7 @@ package final class SessionViewModel: ObservableObject {
     @Published package var statusText: String = ""
     @Published package var spaceVerb: String = ""
     @Published package var enterVerb: String = ""
+    @Published package var cancelVerb: String = ""
 
     // MARK: view helpers
 
@@ -194,6 +204,13 @@ package final class SessionViewModel: ObservableObject {
         progress.values.filter { $0 == .answered || $0 == .skipped }.count
     }
     package var allAccepted: Bool { !questions.isEmpty && acceptedCount == questions.count }
+    /// Questions without an answer or a cancellation; they are sent as unanswered.
+    package var unansweredQuestions: [Question] {
+        questions.filter {
+            let state = progress[$0.id] ?? .unanswered
+            return state != .answered && state != .skipped
+        }
+    }
 
     package var currentTranscript: String {
         guard let question = currentQuestion else { return "" }
@@ -212,6 +229,7 @@ package final class SessionViewModel: ObservableObject {
             stage = .editing
             spaceVerb = ""
             enterVerb = ""
+            cancelVerb = ""
             return
         }
         if committing {
@@ -219,18 +237,24 @@ package final class SessionViewModel: ObservableObject {
             statusText = InterviewText.sendingStatus
             spaceVerb = ""
             enterVerb = ""
+            cancelVerb = ""
             return
         }
         if isSubmissionSelected {
             stage = .confirm
             statusText = !failureHint.isEmpty ? failureHint
-                : (allAccepted ? InterviewText.confirmStatus : InterviewText.incompleteStatus)
-            spaceVerb = ""
-            enterVerb = allAccepted ? InterviewText.submitVerb : ""
+                : (allAccepted ? InterviewText.confirmStatus
+                    : InterviewText.unansweredStatus(unansweredQuestions.count))
+            spaceVerb = InterviewText.submitVerb
+            enterVerb = ""
+            cancelVerb = ""
             return
         }
 
         enterVerb = ""
+        let decidedNow = currentQuestion.flatMap { progress[$0.id] }
+            .map { $0 == .answered || $0 == .skipped } ?? false
+        cancelVerb = decidedNow ? "" : InterviewText.cancelVerb
         if let speech {
             switch speech.phase {
             case .starting:
@@ -315,12 +339,16 @@ package final class SessionViewModel: ObservableObject {
         refreshStage()
     }
 
-    /// Space controls only microphone capture. Accepting reviewed text and
-    /// submitting the batch are deliberately separate Enter actions.
+    /// Space controls microphone capture on a question and sends the batch from the
+    /// submit row. Accepting a reviewed draft is a separate Enter action, and Enter
+    /// never submits.
     package func handleSpace() {
-        guard !closedWithoutSubmission,
-              phase == .interviewing, !isEditing, !isSubmissionSelected,
-              let speech else { return }
+        guard !closedWithoutSubmission, phase == .interviewing, !isEditing else { return }
+        if isSubmissionSelected {
+            commitAll()
+            return
+        }
+        guard let speech else { return }
 
         switch speech.phase {
         case .starting:
@@ -346,16 +374,12 @@ package final class SessionViewModel: ObservableObject {
         refreshStage()
     }
 
-    /// Enter accepts the selected reviewed draft, or submits only when the
-    /// submit row itself is selected and every question has a decision.
+    /// Enter accepts the selected reviewed draft. It does nothing on the submit row:
+    /// the batch is sent with Space.
     package func handleReturn() {
         guard !closedWithoutSubmission, phase == .interviewing,
-              !isEditing, !committing else { return }
-        if isSubmissionSelected {
-            commitAll()
-        } else {
-            acceptCurrent()
-        }
+              !isEditing, !committing, !isSubmissionSelected else { return }
+        acceptCurrent()
     }
 
     /// A transcript arrived for the current recording: store it as a draft
@@ -364,9 +388,11 @@ package final class SessionViewModel: ObservableObject {
         let cleaned = TranscriptCleaner.clean(rawText)
         guard !closedWithoutSubmission,
               questions.contains(where: { $0.id == questionID }),
-              progress[questionID] != .answered else { return }
+              progress[questionID] != .answered,
+              progress[questionID] != .skipped else { return }
         activeAttemptQuestionID = questionID
         texts[questionID] = cleaned
+        choiceIDs[questionID] = nil
         progress[questionID] = cleaned.isEmpty ? .unanswered : .draft
         if !cleaned.isEmpty {
             failureHint = ""
@@ -395,6 +421,78 @@ package final class SessionViewModel: ObservableObject {
         refreshStage()
     }
 
+    // MARK: choices and cancelling
+
+    /// Clicking an offered choice takes its label as the accepted answer and moves
+    /// on to the next question. It also ends any capture or editing in progress.
+    package func selectChoice(_ choiceID: String) {
+        guard !closedWithoutSubmission, phase == .interviewing, !committing,
+              !isSubmissionSelected, let question = currentQuestion,
+              let choice = question.choices?.first(where: { $0.id == choiceID })
+        else { return }
+        let previousProgress = progress[question.id] ?? .unanswered
+        let previousText = texts[question.id]
+        let previousChoice = choiceIDs[question.id]
+        stopCaptureForDecision()
+        isEditing = false
+        resignFocus()
+        texts[question.id] = choice.label
+        choiceIDs[question.id] = choice.id
+        progress[question.id] = .answered
+        guard autosave() else {
+            texts[question.id] = previousText
+            choiceIDs[question.id] = previousChoice
+            progress[question.id] = previousProgress
+            refreshStage()
+            return
+        }
+        failureHint = ""
+        speechFailureQuestionID = nil
+        advanceAfterDecision()
+    }
+
+    /// Escape cancels the selected question that has no decision yet: it becomes
+    /// `skipped`, any draft or capture is dropped and the next row is selected.
+    package func cancelCurrent() {
+        guard !closedWithoutSubmission, phase == .interviewing,
+              !isEditing, !committing, !isSubmissionSelected,
+              let question = currentQuestion,
+              let current = progress[question.id],
+              current != .answered, current != .skipped
+        else { return }
+        let previousText = texts[question.id]
+        stopCaptureForDecision()
+        texts[question.id] = ""
+        choiceIDs[question.id] = nil
+        progress[question.id] = .skipped
+        guard autosave() else {
+            texts[question.id] = previousText
+            progress[question.id] = current
+            refreshStage()
+            return
+        }
+        failureHint = ""
+        speechFailureQuestionID = nil
+        advanceAfterDecision()
+    }
+
+    private func stopCaptureForDecision() {
+        if speech?.phase.isBusy ?? false {
+            speech?.cancelRecording()
+        }
+    }
+
+    /// After a question is decided the next question is selected; after the last
+    /// one the submit row is.
+    private func advanceAfterDecision() {
+        if activeIndex < questions.count - 1 {
+            activeIndex += 1
+        } else {
+            isSubmissionSelected = true
+        }
+        refreshStage()
+    }
+
     // MARK: editing
 
     /// The editor binding: manual edits land as the draft text.
@@ -402,6 +500,7 @@ package final class SessionViewModel: ObservableObject {
         guard !closedWithoutSubmission, isEditing, !(speech?.phase.isBusy ?? false),
               let question = currentQuestion else { return }
         texts[question.id] = text
+        choiceIDs[question.id] = nil
         progress[question.id] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? .unanswered : .draft
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -419,6 +518,7 @@ package final class SessionViewModel: ObservableObject {
         isEditing = false
         resignFocus()
         texts[question.id] = text
+        choiceIDs[question.id] = nil
         progress[question.id] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? .unanswered : .draft
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -435,6 +535,7 @@ package final class SessionViewModel: ObservableObject {
               !(speech?.phase.isBusy ?? false) else { return }
         isEditing = true
         stage = .editing
+        cancelVerb = ""
         // The editor view picks the focus up from isEditing (FocusState).
     }
 
@@ -473,7 +574,8 @@ package final class SessionViewModel: ObservableObject {
                 state: draftEntryState(state),
                 text: state == .answered || state == .draft ? texts[question.id] : nil,
                 updatedAtUnix: Date().timeIntervalSince1970,
-                audioFile: audioFileNames[question.id])
+                audioFile: audioFileNames[question.id],
+                choiceID: state == .answered ? choiceIDs[question.id] : nil)
         }
         do {
             try store.saveDraft(draft)
@@ -500,7 +602,7 @@ package final class SessionViewModel: ObservableObject {
     // MARK: commit
 
     package func commitAll() {
-        guard let sessionID, !committing, allAccepted else { return }
+        guard let sessionID, !committing else { return }
         committing = true
         stage = .sending
         statusText = InterviewText.sendingStatus
@@ -534,7 +636,8 @@ package final class SessionViewModel: ObservableObject {
         let items = input.questions.map { question -> ResultItem in
             let text = texts[question.id] ?? ""
             if progress[question.id] == .answered, !text.isEmpty {
-                return ResultItem(question: question, answerState: .answered, answerText: text)
+                return ResultItem(question: question, answerState: .answered, answerText: text,
+                                  choiceID: choiceIDs[question.id])
             }
             if progress[question.id] == .skipped {
                 return ResultItem(question: question, answerState: .skipped, answerText: nil)
@@ -559,15 +662,17 @@ package enum QuestionProgress: String, Codable, Equatable, Sendable {
     package var symbol: String {
         switch self {
         case .unanswered, .draft: return "circle"
-        case .answered, .skipped: return "checkmark.circle.fill"
+        case .answered: return "checkmark.circle.fill"
+        case .skipped: return "xmark.circle.fill"
         }
     }
 
-    package var label: String {
+    /// The status name for VoiceOver and the tooltip; the list row shows only the icon.
+    package var accessibilityName: String {
         switch self {
         case .unanswered, .draft: return "Не отвечен"
         case .answered: return "Отвечен"
-        case .skipped: return "Пропущен"
+        case .skipped: return "Отменён"
         }
     }
 }
@@ -581,18 +686,22 @@ package enum InterviewText {
     static let stopVerb = "Остановить запись"
     static let acceptVerb = "Принять и продолжить"
     static let acceptLastVerb = "Принять ответ"
-    package static let submitVerb = "Отправить все ответы агенту"
+    package static let submitVerb = "Отправить ответы агенту"
+    package static let cancelVerb = "Отменить вопрос"
+    package static let choicesCaption = "Варианты"
+    package static let unansweredNote = "Эти вопросы уйдут агенту как неотвеченные:"
+    package static let recordingName = "Записывается"
     static let retryVerb = "Записать заново"
     package static let finishEditingVerb = "Закончить правку"
     package static let recordingLabel = "Запись"
     static let transcribingStatus = "Распознаём…"
     static let startingStatus = "Запускаем микрофон…"
     static let acceptedStatus = "Ответ принят"
-    static let skippedStatus = "Вопрос пропущен"
-    package static let incompleteStatus = "Сначала примите ответы на все вопросы"
+    static let skippedStatus = "Вопрос отменён"
+    package static func unansweredStatus(_ count: Int) -> String { "Без ответа: \(count)" }
     package static let confirmStatus = "Все ответы готовы"
     static let sendingStatus = "Отправляем…"
-    static let commitFailureStatus = "Отправка не удалась. Enter — повторить."
+    static let commitFailureStatus = "Отправка не удалась. Пробел — повторить."
     static func acceptVerbOrLastVerb(activeIndex: Int, count: Int) -> String {
         activeIndex == count - 1 ? acceptLastVerb : acceptVerb
     }

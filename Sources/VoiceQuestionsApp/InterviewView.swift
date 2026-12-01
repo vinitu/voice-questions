@@ -3,9 +3,10 @@ import VoiceQuestionsAppCore
 import VoiceQuestionsCore
 
 // Arrow-navigable interview matching the mockup:
-// left — vertical question list with row states and a submit row; right —
-// question, answer area, and Space/Enter hints. Up/Down select, Space toggles
-// recording, Enter accepts a draft or submits from the selected ready row.
+// left — vertical question list (one icon and a short title per row) and a submit
+// row; right — question, offered choices as buttons, answer area, and key hints.
+// Up/Down select, Space toggles recording (and sends from the submit row), Enter
+// accepts a draft, Esc cancels the question, a click on a choice answers it.
 
 struct RootView: View {
     @State private var model: SessionViewModel?
@@ -67,6 +68,11 @@ struct RootView: View {
     }
 }
 
+private enum ListRowID: Hashable {
+    case question(String)
+    case submit
+}
+
 private struct InterviewContentView: View {
     @ObservedObject var model: SessionViewModel
     @FocusState private var editorFocused: Bool
@@ -80,30 +86,48 @@ private struct InterviewContentView: View {
         }
     }
 
-    // MARK: left — vertical list without headings or counters
+    // MARK: left — vertical list: <icon> <short title>, no headings or counters
 
     private var questionList: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(model.questions, id: \.id) { question in
-                    QuestionRow(
-                        prompt: question.prompt,
-                        progress: model.progress[question.id] ?? .unanswered,
-                        isCurrent: !model.isSubmissionSelected
-                            && model.currentQuestion?.id == question.id,
-                        isRecording: model.speech?.recordingQuestionID == question.id
-                            && (model.speech?.phase.isRecording ?? false))
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.questions, id: \.id) { question in
+                        QuestionRow(
+                            title: question.title ?? question.prompt,
+                            progress: model.progress[question.id] ?? .unanswered,
+                            isCurrent: !model.isSubmissionSelected
+                                && model.currentQuestion?.id == question.id,
+                            isRecording: model.speech?.recordingQuestionID == question.id
+                                && (model.speech?.phase.isRecording ?? false))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .id(ListRowID.question(question.id))
+                    }
+                    SubmissionRow(
+                        allAnswered: model.unansweredQuestions.isEmpty,
+                        isCurrent: model.isSubmissionSelected)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
+                        .id(ListRowID.submit)
                 }
-                SubmissionRow(isReady: model.allAccepted, isCurrent: model.isSubmissionSelected)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // The bar is drawn only when the list does not fit and stays visible.
+            .scrollIndicators(.visible)
+            .onChange(of: model.activeIndex) { _, _ in followSelection(proxy) }
+            .onChange(of: model.isSubmissionSelected) { _, _ in followSelection(proxy) }
         }
         .background(.quaternary.opacity(0.35))
+    }
+
+    /// Keeps the selected row inside the visible part of the list.
+    private func followSelection(_ proxy: ScrollViewProxy) {
+        let target: ListRowID? = model.isSubmissionSelected
+            ? .submit : model.currentQuestion.map { .question($0.id) }
+        guard let target else { return }
+        proxy.scrollTo(target)
     }
 
     // MARK: right — detail pane without numbering
@@ -111,12 +135,7 @@ private struct InterviewContentView: View {
     private var detail: some View {
         VStack(alignment: .leading, spacing: 14) {
             if model.isSubmissionSelected {
-                Image(systemName: "paperplane.fill")
-                    .font(.title2)
-                    .foregroundStyle(model.allAccepted ? Color.accentColor : Color.secondary)
-                Text(model.allAccepted ? InterviewText.confirmStatus : InterviewText.incompleteStatus)
-                    .font(.title3.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
+                submissionDetail
             } else {
                 Text(model.currentQuestion?.prompt ?? "")
                     .font(.title3.weight(.semibold))
@@ -128,10 +147,9 @@ private struct InterviewContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if let choices = model.currentQuestion?.choices, !choices.isEmpty {
-                    Text("Варианты: " + choices.map(\.label).joined(separator: " · "))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                if let question = model.currentQuestion,
+                   let choices = question.choices, !choices.isEmpty {
+                    choiceList(question: question, choices: choices)
                 }
 
                 answerArea
@@ -141,6 +159,72 @@ private struct InterviewContentView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The batch is about to be sent: say what is still unanswered.
+    @ViewBuilder
+    private var submissionDetail: some View {
+        let unanswered = model.unansweredQuestions
+        Image(systemName: "paperplane.fill")
+            .font(.title2)
+            .foregroundStyle(Color.accentColor)
+        Text(unanswered.isEmpty
+            ? InterviewText.confirmStatus
+            : InterviewText.unansweredStatus(unanswered.count))
+            .font(.title3.weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+        if !unanswered.isEmpty {
+            Text(InterviewText.unansweredNote)
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(unanswered.prefix(6)), id: \.id) { question in
+                    Text("• " + (question.title ?? question.prompt))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if unanswered.count > 6 {
+                    Text("и ещё \(unanswered.count - 6)")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    /// Offered choices as a list of buttons. A click takes the choice as the
+    /// accepted answer and moves on to the next question.
+    private func choiceList(question: Question, choices: [QuestionChoice]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(InterviewText.choicesCaption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(choices, id: \.id) { choice in
+                    let selected = model.choiceIDs[question.id] == choice.id
+                    Button {
+                        model.selectChoice(choice.id)
+                    } label: {
+                        Text(choice.label)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .contentShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .background(
+                        selected ? Color.accentColor : Color(nsColor: .textBackgroundColor),
+                        in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(
+                                selected ? Color.accentColor : Color.secondary.opacity(0.45),
+                                lineWidth: 1))
+                    .focusable(false)
+                    .disabled(model.stage == .sending)
+                }
+            }
+            .frame(maxWidth: 420, alignment: .leading)
+        }
     }
 
     private var answerArea: some View {
@@ -188,7 +272,7 @@ private struct InterviewContentView: View {
     private var hint: some View {
         HStack(spacing: 8) {
             if model.isEditing {
-                Text(InterviewText.escKey).font(.callout.weight(.semibold))
+                KeyCap(InterviewText.escKey)
                 Text(InterviewText.finishEditingVerb).font(.callout)
                     .foregroundStyle(.secondary)
             } else {
@@ -197,17 +281,18 @@ private struct InterviewContentView: View {
                         .foregroundStyle(statusColor).monospacedDigit()
                 }
                 if !model.spaceVerb.isEmpty {
-                    Text(InterviewText.spaceKey).font(.callout.weight(.semibold))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.5)))
+                    KeyCap(InterviewText.spaceKey)
                     Text(model.spaceVerb).font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 if !model.enterVerb.isEmpty {
-                    Text(InterviewText.enterKey).font(.callout.weight(.semibold))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.5)))
+                    KeyCap(InterviewText.enterKey)
                     Text(model.enterVerb).font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                if !model.cancelVerb.isEmpty {
+                    KeyCap(InterviewText.escKey)
+                    Text(model.cancelVerb).font(.callout)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -222,55 +307,69 @@ private struct InterviewContentView: View {
     }
 }
 
+/// A key name in a capsule, as in the hint line.
+private struct KeyCap: View {
+    let name: String
+    init(_ name: String) { self.name = name }
+
+    var body: some View {
+        Text(name).font(.callout.weight(.semibold))
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.5)))
+    }
+}
+
+/// `<icon> <short title>`: one of four icons shows the status, nothing else.
 private struct QuestionRow: View {
-    let prompt: String
+    let title: String
     let progress: QuestionProgress
     let isCurrent: Bool
     let isRecording: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            if isRecording {
-                Image(systemName: "mic.fill")
-                    .foregroundStyle(Color.red)
-            } else {
-                let color: Color = progress == .answered ? Color.green
-                    : progress == .skipped ? Color.red
-                    : Color.secondary
-                Image(systemName: progress.symbol)
-                    .foregroundStyle(color)
-            }
-            Text(prompt)
-                .lineLimit(2)
+            statusIcon
+                .help(statusName)
+                .accessibilityLabel(statusName)
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.tail)
             Spacer(minLength: 0)
-            Text(rowLabel)
-                .font(.caption)
-                .foregroundStyle(isRecording ? .red : .secondary)
         }
         .padding(.horizontal, 8)
+        .padding(.vertical, 2)
         .background(
             isCurrent ? Color.accentColor.opacity(0.12) : .clear,
             in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private var rowLabel: String {
-        if isRecording { return InterviewText.recordingLabel }
-        return progress.label
+    private var statusName: String {
+        isRecording ? InterviewText.recordingName : progress.accessibilityName
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        if isRecording {
+            Image(systemName: "mic.fill").foregroundStyle(Color.red)
+        } else {
+            Image(systemName: progress.symbol)
+                .foregroundStyle(progress == .answered ? Color.green : Color.secondary)
+        }
     }
 }
 
 private struct SubmissionRow: View {
-    let isReady: Bool
+    let allAnswered: Bool
     let isCurrent: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "paperplane.fill")
             Text(InterviewText.submitVerb)
-                .fontWeight(isReady ? .semibold : .regular)
+                .fontWeight(allAnswered ? .semibold : .regular)
             Spacer(minLength: 0)
         }
-        .foregroundStyle(isReady ? Color.accentColor : Color.secondary)
+        .foregroundStyle(Color.accentColor)
         .padding(.horizontal, 8)
         .padding(.vertical, 10)
         .background(
@@ -278,8 +377,4 @@ private struct SubmissionRow: View {
             in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .combine)
     }
-}
-
-private struct HintView: View {
-    var body: some View { EmptyView() }
 }
