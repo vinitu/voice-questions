@@ -12,8 +12,8 @@ The signed app opens one window and brings it forward. Keep the session ID print
 
 1. Confirm the ordered list is on the left with no heading or count, each row showing an icon and a short title only. The current prompt and answer area are on the right with no question number.
 2. Press Space to start recording. The current row shows the red microphone, with no text label, only after capture becomes active.
-3. Press Space to stop. Wait for the transcript. The row keeps the empty circle until Enter accepts the text.
-4. Press Enter to accept the transcript. The row shows the check mark and the selection stays on it. Press Down for the second question and repeat steps 2–4. Press Esc on a question instead of answering it and confirm its row shows the cross and the next row is selected.
+3. Press Space to stop. Wait for the transcript. When it arrives the row shows the check mark on its own, the answer is accepted without Enter, and the next row is selected.
+4. Repeat steps 2–3 for the second question. Press Esc on a question instead of answering it and confirm its row shows the cross and the next row is selected. Go back to an answered question with Up, press Space, answer again and confirm the new text replaces the old one; press Esc during such a re-recording and confirm only the recording stops. Type an answer in the answer area, press Esc to leave the editor, and confirm Enter is needed to accept typed text.
 5. Select the final row. Confirm the right pane says `Все ответы готовы` when every question is answered or cancelled, otherwise `Без ответа: N` with the titles of the unanswered questions, and that no output file exists yet. Press Enter and confirm nothing is sent.
 6. Press Space once on the final `Отправить ответы агенту` row. The window closes and the CLI exits 0. With every question answered or cancelled the result has `status: submitted`; with an unanswered question it has `status: partial`, that item has `answer_state: unanswered` and `answer_text: null`, and a cancelled question has `answer_state: skipped`. The session ID and the original question fields in input order are kept.
 

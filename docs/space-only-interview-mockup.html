@@ -130,7 +130,7 @@ td:first-child{white-space:nowrap;color:var(--text)}
     <div class="chips" id="chips"></div>
     <div class="legend" id="legend"></div>
     <label class="opt"><input type="checkbox" id="failflag"> следующая запись не распознаётся (показать ошибку)</label>
-    <p class="keys"><span class="key">↑</span> <span class="key">↓</span> выбрать вопрос или строку отправки · <span class="key">Пробел</span> начать и остановить запись · <span class="key">Enter</span> принять ответ · на строке отправки <span class="key">Пробел</span> отправить всё · <span class="key">Esc</span> отменить вопрос и перейти к следующему (в поле ответа: закончить правку; клик по полю — править). <b>Клик по кнопке варианта</b> принимает его как ответ и переходит дальше. Чтобы клавиши работали, не кликайте в поле ответа.</p>
+    <p class="keys"><span class="key">↑</span> <span class="key">↓</span> выбрать вопрос или строку отправки · <span class="key">Пробел</span> начать и остановить запись · <span class="key">Enter</span> принять набранный текст (голосовой ответ принимается сам) · на строке отправки <span class="key">Пробел</span> отправить всё · <span class="key">Esc</span> отменить вопрос и перейти к следующему (в поле ответа: закончить правку; клик по полю — править). <b>Клик по кнопке варианта</b> принимает его как ответ и переходит дальше. Чтобы клавиши работали, не кликайте в поле ответа.</p>
   </section>
 
   <section class="notes">
@@ -146,10 +146,11 @@ td:first-child{white-space:nowrap;color:var(--text)}
         <tr><td>Ждёт записи</td><td>—</td><td>Начать запись</td><td>—</td></tr>
         <tr><td>Запуск микрофона</td><td>Запускаем микрофон…</td><td>Остановить запись</td><td>—</td></tr>
         <tr><td>Идёт запись</td><td>— (красный микрофон в списке)</td><td>Остановить запись</td><td>—</td></tr>
-        <tr><td>Распознавание</td><td>Распознаём…</td><td>—</td><td>—</td></tr>
-        <tr><td>Черновик</td><td>—</td><td>Записать заново</td><td>Принять и продолжить (на последнем: Принять ответ)</td></tr>
+        <tr><td>Распознавание</td><td>Распознаём… Когда текст пришёл, ответ принимается сам и выбирается следующий вопрос</td><td>—</td><td>—</td></tr>
+        <tr><td>Набранный текст (черновик)</td><td>—</td><td>Записать заново</td><td>Принять и продолжить (на последнем: Принять ответ); голосом Enter не нужен</td></tr>
         <tr><td>Не распозналось</td><td>причина красным</td><td>Записать заново или Начать запись</td><td>—</td></tr>
-        <tr><td>Ответ принят</td><td>Ответ принят</td><td>—</td><td>—</td></tr>
+        <tr><td>Ответ принят</td><td>Ответ принят</td><td>Записать заново (новый текст заменяет ответ)</td><td>—</td></tr>
+        <tr><td>Запись заново на отвеченном вопросе</td><td>—</td><td>Остановить запись</td><td>— · <b>Esc:</b> Отменить запись (ответ остаётся)</td></tr>
         <tr><td>Любая, пока ответ не принят</td><td>—</td><td>—</td><td>— · <b>Esc:</b> Отменить вопрос (строка «Отменён», переход к следующему; на последнем вопросе выбирается строка отправки)</td></tr>
         <tr><td>Вопрос с вариантами</td><td>—</td><td colspan="2">Клик по кнопке варианта: ответ принят, переход к следующему вопросу</td></tr>
         <tr><td>Правка текста</td><td colspan="3">Esc — Закончить правку (в поле ответа Esc не отменяет вопрос)</td></tr>
@@ -166,7 +167,7 @@ td:first-child{white-space:nowrap;color:var(--text)}
 const T={space:'Пробел',enter:'Enter',esc:'Esc',start:'Начать запись',stop:'Остановить запись',
  accept:'Принять и продолжить',acceptLast:'Принять ответ',submit:'Отправить ответы агенту',
  retry:'Записать заново',finish:'Закончить правку',rec:'Запись',transcribing:'Распознаём…',
- starting:'Запускаем микрофон…',accepted:'Ответ принят',skipped:'Вопрос отменён',cancel:'Отменить вопрос',
+ starting:'Запускаем микрофон…',accepted:'Ответ принят',skipped:'Вопрос отменён',cancel:'Отменить вопрос',cancelRec:'Отменить запись',
  incomplete:'Без ответа: ',unansweredNote:'Эти вопросы уйдут агенту как неотвеченные:',confirm:'Все ответы готовы',sending:'Отправляем…',
  unrecognized:'Речь не распознана. Попробуйте ещё раз.'};
 let Q;
@@ -204,19 +205,21 @@ function deriveBase(){
   if(S.speech==='recording') return {st:'',red:false,space:T.stop,enter:''};
   if(S.speech==='transcribing') return {st:T.transcribing,red:false,space:'',enter:''};
   const i=S.active,d=draftOf(i);
-  if(S.speech==='failed'&&!d) return {st:S.failure,red:true,space:S.failure.startsWith('Речь не распознана')?T.retry:T.start,enter:''};
+  if(S.speech==='failed'&&(!d||decided(i))) return {st:S.failure,red:true,space:S.failure.startsWith('Речь не распознана')?T.retry:T.start,enter:''};
   const dec=decided(i);
   if(d){
     return {st:dec?(S.progress[i]==='skipped'?T.skipped:T.accepted):'',red:false,
-      space:dec?'':T.retry,enter:dec?'':(i===Q.length-1?T.acceptLast:T.accept)};
+      space:T.retry,enter:dec?'':(i===Q.length-1?T.acceptLast:T.accept)};
   }
-  return {st:dec?(S.progress[i]==='skipped'?T.skipped:T.accepted):S.failure,red:!!S.failure&&!dec,space:dec?'':T.start,enter:''};
+  return {st:dec?(S.progress[i]==='skipped'?T.skipped:T.accepted):S.failure,red:!!S.failure&&!dec,space:T.start,enter:''};
 }
 
 function derive(){
   const h=deriveBase();
-  /* Esc cancels a question that is not accepted yet, including while it records */
-  h.escv=(!S.editing&&!S.committing&&!S.sub&&!decided(S.active))?T.cancel:'';
+  /* Esc cancels a question that has no decision yet, also while it records; on a decided
+     question it only stops a re-recording and keeps the answer */
+  const dec=decided(S.active);
+  h.escv=(!S.editing&&!S.committing&&!S.sub)?(dec?(busy()?T.cancelRec:''):T.cancel):'';
   return h;
 }
 
@@ -310,14 +313,18 @@ function space(){
   if(S.speech==='starting'){S.speech='idle';clearT();render();return}
   if(S.speech==='recording'){
     S.speech='transcribing';render();
+    const q=S.active;
     later(1100,()=>{
       if(document.getElementById('failflag').checked){S.speech='failed';S.failure=T.unrecognized}
-      else{S.texts[S.active]=Q[S.active].say;S.choice[S.active]=null;S.progress[S.active]='draft';S.speech='idle';S.failure=''}
+      else{
+        /* a recognised answer is accepted on its own and replaces any earlier one */
+        S.texts[q]=Q[q].say;S.choice[q]=null;S.progress[q]='answered';S.speech='idle';S.failure='';
+        if(q<Q.length-1) S.active=q+1; else S.sub=true;
+      }
       render();
     });return;
   }
   if(S.speech==='transcribing') return;
-  if(decided(S.active)) return;
   S.speech='starting';S.failure='';render();
   later(600,()=>{if(S.speech==='starting'){S.speech='recording';render()}});
 }
@@ -343,7 +350,8 @@ function choose(ci){
 content.addEventListener('click',e=>{const t=e.target&&e.target.closest?e.target.closest('.choice'):null;if(t&&!t.disabled) choose(+t.dataset.c)});
 function cancelQ(){
   if(S.finished||S.editing||S.committing||S.sub) return;
-  const i=S.active; if(decided(i)) return;
+  const i=S.active;
+  if(decided(i)){if(busy()){clearT();S.speech='idle';render()}return}
   clearT();S.speech='idle';S.texts[i]='';S.choice[i]=null;S.progress[i]='skipped';S.failure='';
   if(i<Q.length-1) S.active=i+1; else S.sub=true;
   render();
@@ -374,6 +382,7 @@ const jumps={
  'Правка текста':()=>{S.active=1;S.progress[0]='answered';S.texts[0]=Q[0].say;S.texts[1]=Q[1].say;S.progress[1]='draft';S.editing=true},
  'Варианты ответа':()=>{S.active=1;S.progress[0]='answered';S.texts[0]=Q[0].choices[0];S.choice[0]=0},
  'Esc: отмена вопроса':()=>{S.active=2;S.progress[0]='answered';S.texts[0]=Q[0].say;S.progress[1]='skipped'},
+ 'Запись заново (ответ уже есть)':()=>{S.active=0;S.progress[0]='answered';S.texts[0]=Q[0].say;S.speech='recording'},
  'Принятые вернулись назад':()=>{S.active=0;S.progress=['answered','answered','unanswered','unanswered','unanswered'];S.texts[0]=Q[0].say;S.texts[1]=Q[1].say},
  'Отправка: есть без ответа':()=>{S.sub=true;S.active=Q.length-1;S.progress=['answered','answered','answered','unanswered','unanswered'];Q.forEach((q,i)=>{if(i<3)S.texts[i]=q.say})},
  'Отправка: всё принято':()=>{S.sub=true;S.active=Q.length-1;S.progress=Q.map(()=> 'answered');Q.forEach((q,i)=>S.texts[i]=q.say)},
